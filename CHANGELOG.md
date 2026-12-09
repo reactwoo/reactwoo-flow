@@ -12,6 +12,20 @@
 
 ---
 
+## v0.8.0
+
+Email fallback for support (ReactWoo Connect P2-06).
+
+### Added
+
+- `RWF_Email_Intake`: files a raw support email as a Flow item (source Support Email, category Ask a question). Deduplicated by Message-ID (or a hash of the message when it has none). Out-of-office replies, bounces, list mail and Flow's own address are skipped, so no mail loops.
+- Sender and site mapping: the sender is matched to a WordPress user by address; the filter `rwf_email_resolve_sender` lets the Support Portal add the customer's sites. The site is chosen when the customer has one, or when the email names exactly one of their sites.
+- Verification: an email request is held until its sender is verified. A known customer gets a confirmation email sent to the address on their account (the link opens a page with a confirm button, so mail scanners that open links do not confirm; 7 days; at most 5 per hour per address). Unknown senders get no email; an operator verifies them with "I have verified the sender" on the item.
+- Held items can only move to Needs Triage, Awaiting Information, Closed, Duplicate or Won't Fix (new filter `rwf_status_transition_allowed` in `RWF_CPT::transition_status()`).
+- Transports, both off by default: `wp rwf email-ingest` (STDIN or `--file`) for a cPanel pipe, and an IMAP poll every five minutes when the imap extension is present and `RWF_EMAIL_IMAP_MAILBOX`, `RWF_EMAIL_IMAP_USER` and `RWF_EMAIL_IMAP_PASSWORD` are defined in wp-config.php.
+
+---
+
 ## v0.7.0
 
 Managed-site support intake (ReactWoo Connect P2-05).

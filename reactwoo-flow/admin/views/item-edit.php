@@ -260,6 +260,12 @@ $status_history = $is_existing ? RWF_CPT::get_status_history( $post_id ) : array
 		</div>
 	<?php endif; ?>
 
+	<?php
+	if ( $is_existing && class_exists( 'RWF_Email_Intake' ) ) {
+		RWF_Email_Intake::render_item_notice( $post_id );
+	}
+	?>
+
 	<?php if ( $is_existing ) : ?>
 		<div class="rwf-panel rwf-workflow-panel">
 			<h2><?php esc_html_e( 'Workflow Orchestration', 'reactwoo-flow' ); ?></h2>
