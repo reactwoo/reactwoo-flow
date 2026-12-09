@@ -293,6 +293,246 @@ class RWF_Intake {
 	}
 
 	/**
+	 * Environment fields a caller may pass through to the item.
+	 */
+	const PASSTHROUGH_FIELDS = array( 'plugin_version', 'wordpress_version', 'woocommerce_version', 'php_version', 'theme', 'browser', 'device', 'error_message', 'steps_to_reproduce', 'expected_behaviour', 'actual_behaviour' );
+
+	/** Sources that are customer support requests and need a category. */
+	const SUPPORT_SOURCES = array( 'customer_portal', 'managed_site', 'support_email' );
+
+	/**
+	 * Create a Flow item from trusted server-side code (P2-05).
+	 *
+	 * Used by the Support Portal on the same WordPress install. The caller
+	 * has already proven who the customer and site are (signed site request
+	 * or logged-in My Account session); this method does no authentication
+	 * of its own and must not be exposed to requests directly.
+	 *
+	 * With a dedupe_key, a repeat call returns the item created first
+	 * (created = false) instead of creating another.
+	 *
+	 * @param array $args {
+	 *     @type string $title            Required. Max 200 characters.
+	 *     @type string $description      Required. Max 10,000 characters.
+	 *     @type string $source           Required. A key from RWF_CPT::get_sources().
+	 *     @type string $category         Required for support sources. A key from RWF_CPT::get_support_categories().
+	 *     @type string $item_type        Default support_ticket.
+	 *     @type string $product          Default managed_maintenance.
+	 *     @type string $priority         Default medium.
+	 *     @type string $customer_email   Optional, must be a valid email.
+	 *     @type int    $customer_user_id Optional.
+	 *     @type int    $subscription_id  Optional.
+	 *     @type int    $managed_site_id  Optional.
+	 *     @type string $site_url         Optional http(s) URL.
+	 *     @type string $page_url         Optional http(s) URL.
+	 *     @type string $reporter         Optional display name.
+	 *     @type string $dedupe_key       Optional, up to 191 characters of [A-Za-z0-9:._-].
+	 *     @type array  $environment      Optional, keys from PASSTHROUGH_FIELDS.
+	 *     @type bool   $notify           Send the intake notification email. Default true.
+	 * }
+	 * @return array{item_id:int,created:bool}|WP_Error
+	 */
+	public static function create_item( $args ) {
+		$args  = is_array( $args ) ? $args : array();
+		$clean = self::validate_item_args( $args );
+		if ( is_wp_error( $clean ) ) {
+			return $clean;
+		}
+
+		$lock = '';
+		if ( '' !== $clean['dedupe_key'] ) {
+			$existing = self::find_by_dedupe_key( $clean['dedupe_key'] );
+			if ( $existing ) {
+				return array( 'item_id' => $existing, 'created' => false );
+			}
+			// add_option() is atomic on the unique option_name, so two
+			// simultaneous calls with the same key cannot both insert.
+			$lock = 'rwf_dedupe_lock_' . md5( $clean['dedupe_key'] );
+			if ( ! add_option( $lock, time(), '', 'no' ) ) {
+				$stale = (int) get_option( $lock, 0 ) < time() - 60;
+				$existing = self::find_by_dedupe_key( $clean['dedupe_key'] );
+				if ( $existing ) {
+					return array( 'item_id' => $existing, 'created' => false );
+				}
+				if ( ! $stale ) {
+					return new WP_Error( 'rwf_dedupe_busy', __( 'An identical request is being created. Try again shortly.', 'reactwoo-flow' ) );
+				}
+				update_option( $lock, time(), false );
+			}
+		}
+
+		$post_id = wp_insert_post(
+			array(
+				'post_type'    => RWF_CPT::POST_TYPE,
+				'post_title'   => $clean['title'],
+				'post_content' => $clean['description'],
+				'post_status'  => 'publish',
+				'post_author'  => 0,
+			),
+			true
+		);
+
+		if ( is_wp_error( $post_id ) || ! $post_id ) {
+			if ( '' !== $lock ) {
+				delete_option( $lock );
+			}
+			return new WP_Error( 'rwf_insert_failed', __( 'The item could not be saved.', 'reactwoo-flow' ) );
+		}
+		$post_id = (int) $post_id;
+
+		foreach ( array( 'product', 'item_type', 'priority', 'source', 'customer_email', 'reporter', 'site_url', 'page_url', 'dedupe_key' ) as $field ) {
+			RWF_CPT::update_meta( $post_id, $field, $clean[ $field ] );
+		}
+		RWF_CPT::update_meta( $post_id, 'support_category', $clean['category'] );
+		foreach ( array( 'customer_user_id', 'subscription_id', 'managed_site_id' ) as $field ) {
+			RWF_CPT::update_meta( $post_id, $field, $clean[ $field ] ? (string) $clean[ $field ] : '' );
+		}
+		foreach ( $clean['environment'] as $field => $value ) {
+			RWF_CPT::update_meta( $post_id, $field, $value );
+		}
+
+		$sources = RWF_CPT::get_sources();
+		RWF_CPT::transition_status(
+			$post_id,
+			'needs_triage',
+			sprintf(
+				/* translators: %s: source label. */
+				__( 'Created from %s.', 'reactwoo-flow' ),
+				RWF_CPT::option_label( $sources, $clean['source'] )
+			)
+		);
+
+		if ( '' !== $lock ) {
+			delete_option( $lock );
+		}
+
+		if ( $clean['notify'] ) {
+			self::send_notification( $post_id );
+		}
+
+		/**
+		 * Fires after a Flow item is created through create_item().
+		 *
+		 * @param int   $post_id Item ID.
+		 * @param array $clean   Validated arguments.
+		 */
+		do_action( 'rwf_item_created', $post_id, $clean );
+
+		return array( 'item_id' => $post_id, 'created' => true );
+	}
+
+	/**
+	 * Validate and normalise create_item() arguments.
+	 *
+	 * @param array $args Raw arguments.
+	 * @return array|WP_Error
+	 */
+	public static function validate_item_args( $args ) {
+		$text = function ( $key ) use ( $args ) {
+			return isset( $args[ $key ] ) && is_scalar( $args[ $key ] ) ? (string) $args[ $key ] : '';
+		};
+
+		$title       = trim( sanitize_text_field( $text( 'title' ) ) );
+		$description = trim( sanitize_textarea_field( $text( 'description' ) ) );
+		$source      = sanitize_key( $text( 'source' ) );
+		$category    = sanitize_key( $text( 'category' ) );
+		$item_type   = '' !== $text( 'item_type' ) ? sanitize_key( $text( 'item_type' ) ) : 'support_ticket';
+		$product     = '' !== $text( 'product' ) ? sanitize_key( $text( 'product' ) ) : 'managed_maintenance';
+		$priority    = '' !== $text( 'priority' ) ? sanitize_key( $text( 'priority' ) ) : 'medium';
+		$email       = trim( $text( 'customer_email' ) );
+		$dedupe      = trim( $text( 'dedupe_key' ) );
+
+		if ( '' === $title || '' === $description ) {
+			return new WP_Error( 'rwf_missing_fields', __( 'A title and a description are required.', 'reactwoo-flow' ) );
+		}
+		if ( strlen( $title ) > 200 || strlen( $description ) > 10000 ) {
+			return new WP_Error( 'rwf_too_long', __( 'The title or description is too long.', 'reactwoo-flow' ) );
+		}
+		if ( ! isset( RWF_CPT::get_sources()[ $source ] ) ) {
+			return new WP_Error( 'rwf_invalid_source', __( 'Unknown source.', 'reactwoo-flow' ) );
+		}
+		if ( in_array( $source, self::SUPPORT_SOURCES, true ) && ! isset( RWF_CPT::get_support_categories()[ $category ] ) ) {
+			return new WP_Error( 'rwf_invalid_category', __( 'Choose what the request is about.', 'reactwoo-flow' ) );
+		}
+		if ( '' !== $category && ! isset( RWF_CPT::get_support_categories()[ $category ] ) ) {
+			return new WP_Error( 'rwf_invalid_category', __( 'Choose what the request is about.', 'reactwoo-flow' ) );
+		}
+		if ( ! isset( RWF_CPT::get_item_types()[ $item_type ] ) || ! isset( RWF_CPT::get_products()[ $product ] ) || ! isset( RWF_CPT::get_priorities()[ $priority ] ) ) {
+			return new WP_Error( 'rwf_invalid_option', __( 'Unknown item type, product or priority.', 'reactwoo-flow' ) );
+		}
+		if ( '' !== $email && ! is_email( $email ) ) {
+			return new WP_Error( 'rwf_invalid_email', __( 'The customer email is not valid.', 'reactwoo-flow' ) );
+		}
+		if ( '' !== $dedupe && ( strlen( $dedupe ) > 191 || ! preg_match( '/^[A-Za-z0-9:._-]+$/', $dedupe ) ) ) {
+			return new WP_Error( 'rwf_invalid_dedupe_key', __( 'The dedupe key is not valid.', 'reactwoo-flow' ) );
+		}
+
+		$urls = array();
+		foreach ( array( 'site_url', 'page_url' ) as $key ) {
+			$url = trim( $text( $key ) );
+			if ( '' !== $url && ! preg_match( '#^https?://[^\s]+$#i', $url ) ) {
+				return new WP_Error( 'rwf_invalid_url', __( 'Site and page addresses must start with http:// or https://.', 'reactwoo-flow' ) );
+			}
+			$urls[ $key ] = '' === $url ? '' : esc_url_raw( $url );
+		}
+
+		$environment = array();
+		if ( isset( $args['environment'] ) && is_array( $args['environment'] ) ) {
+			foreach ( self::PASSTHROUGH_FIELDS as $field ) {
+				if ( isset( $args['environment'][ $field ] ) && is_scalar( $args['environment'][ $field ] ) ) {
+					$environment[ $field ] = substr( sanitize_textarea_field( (string) $args['environment'][ $field ] ), 0, 5000 );
+				}
+			}
+		}
+
+		return array(
+			'title'            => $title,
+			'description'      => $description,
+			'source'           => $source,
+			'category'         => $category,
+			'item_type'        => $item_type,
+			'product'          => $product,
+			'priority'         => $priority,
+			'customer_email'   => $email,
+			'customer_user_id' => isset( $args['customer_user_id'] ) ? absint( $args['customer_user_id'] ) : 0,
+			'subscription_id'  => isset( $args['subscription_id'] ) ? absint( $args['subscription_id'] ) : 0,
+			'managed_site_id'  => isset( $args['managed_site_id'] ) ? absint( $args['managed_site_id'] ) : 0,
+			'site_url'         => $urls['site_url'],
+			'page_url'         => $urls['page_url'],
+			'reporter'         => substr( sanitize_text_field( $text( 'reporter' ) ), 0, 200 ),
+			'dedupe_key'       => $dedupe,
+			'environment'      => $environment,
+			'notify'           => ! isset( $args['notify'] ) || (bool) $args['notify'],
+		);
+	}
+
+	/**
+	 * Find an item by its dedupe key.
+	 *
+	 * @param string $key Dedupe key.
+	 * @return int Item ID, or 0.
+	 */
+	public static function find_by_dedupe_key( $key ) {
+		$query = new WP_Query(
+			array(
+				'post_type'      => RWF_CPT::POST_TYPE,
+				'post_status'    => 'any',
+				'posts_per_page' => 1,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- one indexed meta_key lookup per create.
+					array(
+						'key'   => RWF_CPT::meta_key( 'dedupe_key' ),
+						'value' => (string) $key,
+					),
+				),
+			)
+		);
+
+		return ! empty( $query->posts ) ? (int) $query->posts[0] : 0;
+	}
+
+	/**
 	 * Send optional notification email for new intake submissions.
 	 *
 	 * @param int $post_id Item post ID.
@@ -300,7 +540,7 @@ class RWF_Intake {
 	private static function send_notification( $post_id ) {
 		$email = RWF_Settings::get( 'rwf_intake_notification_email' );
 
-		if ( '' === $email || ! is_email( $email ) ) {
+		if ( '' === $email || ! is_email( $email ) || ! class_exists( 'RWF_Admin' ) ) {
 			return;
 		}
 
