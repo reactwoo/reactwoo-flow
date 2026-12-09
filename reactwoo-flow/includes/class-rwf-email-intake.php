@@ -32,6 +32,8 @@ class RWF_Email_Intake {
 	const MAX_PER_POLL  = 20;
 	const CONFIRM_DAYS  = 7;
 	const CONFIRM_LIMIT = 5;
+	const SKIPPED       = 'rwf_email_skipped';
+	const SKIPPED_KEEP  = 50;
 
 	/** Statuses a held item may still move to: talk, close, discard. */
 	const HELD_ALLOWED = array( 'needs_triage', 'awaiting_information', 'closed', 'duplicate', 'wont_fix' );
@@ -71,13 +73,13 @@ class RWF_Email_Intake {
 
 		$mail = self::parse( $raw );
 		if ( '' === $mail['from_email'] || ! is_email( $mail['from_email'] ) ) {
-			return array( 'status' => 'skipped', 'reason' => 'no_sender' );
+			return self::skip( $mail, 'no_sender' );
 		}
 		if ( self::is_automated( $mail ) ) {
-			return array( 'status' => 'skipped', 'reason' => 'automated' );
+			return self::skip( $mail, 'automated' );
 		}
 		if ( strtolower( $mail['from_email'] ) === strtolower( self::sender_address() ) ) {
-			return array( 'status' => 'skipped', 'reason' => 'own_address' );
+			return self::skip( $mail, 'own_address' );
 		}
 
 		$dedupe = self::dedupe_key( $mail );
@@ -134,6 +136,72 @@ class RWF_Email_Intake {
 		do_action( 'rwf_email_filed', $item_id, $mail, $sender );
 
 		return array( 'status' => 'created', 'item_id' => $item_id );
+	}
+
+	/**
+	 * Record a skipped message so an operator can see what was not filed.
+	 *
+	 * @param array  $mail   Parsed message.
+	 * @param string $reason Reason code.
+	 * @return array{status:string,reason:string}
+	 */
+	private static function skip( array $mail, $reason ) {
+		$log   = (array) get_option( self::SKIPPED, array() );
+		$log[] = array(
+			'at'      => time(),
+			'from'    => substr( (string) $mail['from_email'], 0, 200 ),
+			'subject' => substr( (string) $mail['subject'], 0, 200 ),
+			'reason'  => $reason,
+		);
+		update_option( self::SKIPPED, array_slice( $log, -self::SKIPPED_KEEP ), false );
+
+		return array( 'status' => 'skipped', 'reason' => $reason );
+	}
+
+	/**
+	 * Settings panel: whether the mailbox is being read, and what was skipped.
+	 */
+	public static function render_settings_panel() {
+		$status  = (array) get_option( self::POLL_STATUS, array() );
+		$skipped = array_reverse( (array) get_option( self::SKIPPED, array() ) );
+		$reasons = array(
+			'automated'          => __( 'Automatic reply, bounce or mailing list', 'reactwoo-flow' ),
+			'own_address'        => __( 'Sent from Flow\'s own address', 'reactwoo-flow' ),
+			'no_sender'          => __( 'No sender address', 'reactwoo-flow' ),
+			'empty_or_too_large' => __( 'Empty or larger than 2 MB', 'reactwoo-flow' ),
+		);
+
+		echo '<div class="rwf-panel"><h2>' . esc_html__( 'Email intake', 'reactwoo-flow' ) . '</h2>';
+		if ( ! self::imap_configured() ) {
+			echo '<p>' . esc_html__( 'The mailbox is not being read. It needs the PHP imap extension and the three RWF_EMAIL_IMAP_ settings in wp-config.php.', 'reactwoo-flow' ) . '</p>';
+		} elseif ( empty( $status['at'] ) ) {
+			echo '<p>' . esc_html__( 'Set up. Waiting for the first check (every five minutes).', 'reactwoo-flow' ) . '</p>';
+		} else {
+			echo '<p>' . esc_html(
+				sprintf(
+					/* translators: 1: time, 2: fetched, 3: created. */
+					__( 'Last checked %1$s: %2$d fetched, %3$d filed.', 'reactwoo-flow' ),
+					wp_date( 'j M Y H:i', (int) $status['at'] ),
+					isset( $status['fetched'] ) ? (int) $status['fetched'] : 0,
+					isset( $status['created'] ) ? (int) $status['created'] : 0
+				)
+			);
+			if ( ! empty( $status['error'] ) ) {
+				echo ' <strong>' . esc_html( 'connect_failed' === $status['error'] ? __( 'Could not sign in to the mailbox.', 'reactwoo-flow' ) : sprintf( /* translators: %s: error code. */ __( 'Error: %s', 'reactwoo-flow' ), $status['error'] ) ) . '</strong>';
+			}
+			echo '</p>';
+		}
+		if ( array() !== $skipped ) {
+			echo '<h3>' . esc_html__( 'Recently skipped (not filed)', 'reactwoo-flow' ) . '</h3>';
+			echo '<p class="description">' . esc_html__( 'These were marked read in the mailbox. To file one anyway, forward it to the support address from a person\'s mailbox.', 'reactwoo-flow' ) . '</p>';
+			echo '<table class="widefat striped"><thead><tr><th>' . esc_html__( 'When', 'reactwoo-flow' ) . '</th><th>' . esc_html__( 'From', 'reactwoo-flow' ) . '</th><th>' . esc_html__( 'Subject', 'reactwoo-flow' ) . '</th><th>' . esc_html__( 'Why', 'reactwoo-flow' ) . '</th></tr></thead><tbody>';
+			foreach ( array_slice( $skipped, 0, 20 ) as $row ) {
+				$row = (array) $row;
+				echo '<tr><td>' . esc_html( wp_date( 'j M H:i', (int) ( isset( $row['at'] ) ? $row['at'] : 0 ) ) ) . '</td><td>' . esc_html( isset( $row['from'] ) ? (string) $row['from'] : '' ) . '</td><td>' . esc_html( isset( $row['subject'] ) ? (string) $row['subject'] : '' ) . '</td><td>' . esc_html( isset( $row['reason'], $reasons[ $row['reason'] ] ) ? $reasons[ $row['reason'] ] : (string) ( isset( $row['reason'] ) ? $row['reason'] : '' ) ) . '</td></tr>';
+			}
+			echo '</tbody></table>';
+		}
+		echo '</div>';
 	}
 
 	/**
@@ -377,7 +445,9 @@ class RWF_Email_Intake {
 		if ( isset( $h['precedence'][0] ) && in_array( strtolower( trim( $h['precedence'][0] ) ), array( 'bulk', 'junk', 'list', 'auto_reply' ), true ) ) {
 			return true;
 		}
-		foreach ( array( 'x-autoreply', 'x-autorespond', 'x-auto-response-suppress', 'list-id', 'list-unsubscribe' ) as $name ) {
+		// List-Unsubscribe and X-Auto-Response-Suppress are left out on purpose:
+		// many mail services add them to messages a person wrote.
+		foreach ( array( 'x-autoreply', 'x-autorespond', 'list-id' ) as $name ) {
 			if ( isset( $h[ $name ] ) ) {
 				return true;
 			}
@@ -591,7 +661,7 @@ class RWF_Email_Intake {
 			wp_die( esc_html__( 'You cannot verify this request.', 'reactwoo-flow' ), '', array( 'response' => 403 ) );
 		}
 		self::mark_verified( $id, 'operator', get_current_user_id() );
-		wp_safe_redirect( admin_url( 'admin.php?page=rwf-item&post_id=' . $id ) );
+		wp_safe_redirect( add_query_arg( array( 'page' => RWF_Admin::PAGE_ITEM, 'id' => $id, 'message' => 'sender_verified' ), admin_url( 'admin.php' ) ) );
 		exit;
 	}
 

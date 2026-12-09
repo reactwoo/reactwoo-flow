@@ -321,7 +321,7 @@ class RWF_Admin {
 					array(
 						'page'    => self::PAGE_ITEM,
 						'id'      => $post_id,
-						'message' => 'status_error',
+						'message' => 'rwf_email_unverified' === $result->get_error_code() ? 'status_email_unverified' : 'status_error',
 					),
 					admin_url( 'admin.php' )
 				)

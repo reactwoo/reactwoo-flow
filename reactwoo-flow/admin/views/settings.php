@@ -34,6 +34,9 @@ $sections = array(
 	<?php
 	$show_test_button = true;
 	include RWF_PLUGIN_DIR . 'admin/views/partials/integration-health.php';
+	if ( class_exists( 'RWF_Email_Intake' ) ) {
+		RWF_Email_Intake::render_settings_panel();
+	}
 	?>
 
 	<form method="post" action="options.php">

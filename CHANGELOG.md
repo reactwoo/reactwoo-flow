@@ -22,6 +22,8 @@ Email fallback for support (ReactWoo Connect P2-06).
 - Sender and site mapping: the sender is matched to a WordPress user by address; the filter `rwf_email_resolve_sender` lets the Support Portal add the customer's sites. The site is chosen when the customer has one, or when the email names exactly one of their sites.
 - Verification: an email request is held until its sender is verified. A known customer gets a confirmation email sent to the address on their account (the link opens a page with a confirm button, so mail scanners that open links do not confirm; 7 days; at most 5 per hour per address). Unknown senders get no email; an operator verifies them with "I have verified the sender" on the item.
 - Held items can only move to Needs Triage, Awaiting Information, Closed, Duplicate or Won't Fix (new filter `rwf_status_transition_allowed` in `RWF_CPT::transition_status()`).
+- Skipped messages (automatic replies, bounces, mailing lists, Flow's own address) are listed under Settings → Email intake with the last mailbox check, so nothing disappears silently. `List-Unsubscribe` and `X-Auto-Response-Suppress` alone do not mark a message as automated, because many mail services add them to mail a person wrote (found in staging tests).
+- Clear notices on the item screen when a transition is refused for an unverified sender, and after an operator verifies one.
 - Transports, both off by default: `wp rwf email-ingest` (STDIN or `--file`) for a cPanel pipe, and an IMAP poll every five minutes when the imap extension is present and `RWF_EMAIL_IMAP_MAILBOX`, `RWF_EMAIL_IMAP_USER` and `RWF_EMAIL_IMAP_PASSWORD` are defined in wp-config.php.
 
 ---

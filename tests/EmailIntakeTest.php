@@ -112,6 +112,25 @@ class EmailIntakeTest extends TestCase {
 		$this->assertEmpty( $GLOBALS['rwf_test_posts'] );
 	}
 
+	public function test_mail_from_a_person_with_sending_service_headers_is_filed() {
+		$r = RWF_Email_Intake::ingest( $this->raw( array( 'From' => 'someone@elsewhere.example', 'List-Unsubscribe' => '<mailto:unsub@mailer.example>', 'X-Auto-Response-Suppress' => 'All' ) ) );
+		$this->assertSame( 'created', $r['status'] );
+		$this->assertSame( 'unmatched', RWF_CPT::get_meta( $r['item_id'], 'email_verification' ) );
+	}
+
+	public function test_skipped_mail_is_recorded_for_operators() {
+		RWF_Email_Intake::ingest( $this->raw( array( 'Auto-Submitted' => 'auto-replied', 'Subject' => 'Out of office' ) ) );
+		$log = get_option( RWF_Email_Intake::SKIPPED );
+		$this->assertCount( 1, $log );
+		$this->assertSame( 'automated', $log[0]['reason'] );
+		$this->assertSame( 'Out of office', $log[0]['subject'] );
+		$this->assertSame( 'owner@client.example.com', $log[0]['from'] );
+		for ( $i = 0; $i < 60; $i++ ) {
+			RWF_Email_Intake::ingest( $this->raw( array( 'Precedence' => 'bulk', 'Message-ID' => '<b' . $i . '@x>' ) ) );
+		}
+		$this->assertCount( RWF_Email_Intake::SKIPPED_KEEP, get_option( RWF_Email_Intake::SKIPPED ) );
+	}
+
 	public function test_multipart_prefers_plain_text_and_decodes_headers() {
 		$body = "--b1\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>HTML version</p>\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . base64_encode( "Plain caf\xc3\xa9 version" ) . "\r\n--b1--\r\n";
 		$mail = RWF_Email_Intake::parse( $this->raw( array( 'Content-Type' => 'multipart/alternative; boundary="b1"', 'Subject' => '=?UTF-8?B?' . base64_encode( "Caf\xc3\xa9 menu" ) . '?=' ), $body ) );

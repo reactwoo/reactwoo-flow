@@ -32,6 +32,14 @@ $status_history = $is_existing ? RWF_CPT::get_status_history( $post_id ) : array
 		<div class="notice notice-success is-dismissible">
 			<p><?php esc_html_e( 'Workflow status updated.', 'reactwoo-flow' ); ?></p>
 		</div>
+	<?php elseif ( 'status_email_unverified' === $message ) : ?>
+		<div class="notice notice-error is-dismissible">
+			<p><?php esc_html_e( 'This request came by email and the sender is not verified yet. Verify the sender before working on it.', 'reactwoo-flow' ); ?></p>
+		</div>
+	<?php elseif ( 'sender_verified' === $message ) : ?>
+		<div class="notice notice-success is-dismissible">
+			<p><?php esc_html_e( 'Sender verified. This request can now be worked on.', 'reactwoo-flow' ); ?></p>
+		</div>
 	<?php elseif ( 'status_error' === $message ) : ?>
 		<div class="notice notice-error is-dismissible">
 			<p><?php esc_html_e( 'Workflow status could not be updated from the current state.', 'reactwoo-flow' ); ?></p>

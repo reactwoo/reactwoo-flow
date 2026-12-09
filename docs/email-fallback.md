@@ -5,6 +5,8 @@ Support emails become Flow items with the source **Support Email**. Flow never a
 ## How a message is handled
 
 1. **Skipped, never filed:** out-of-office replies, bounces, mailing-list mail and mail from Flow's own address (`admin_email`, or the `rwf_email_own_address` filter). This prevents mail loops.
+   - `List-Unsubscribe` alone does not count, because sending services add it to ordinary mail.
+   - Skipped messages are listed under **Flow → Settings → Email intake**, with the last mailbox check.
 2. **Deduplicated** by Message-ID, or by a hash of the message when it has none.
 3. **Mapped:**
    - The sender is matched to a WordPress user by email address.
