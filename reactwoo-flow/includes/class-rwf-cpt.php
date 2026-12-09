@@ -106,6 +106,7 @@ class RWF_CPT {
 			'customer_portal'         => __( 'Customer Portal', 'reactwoo-flow' ),
 			'reactwoo_website'        => __( 'ReactWoo Website', 'reactwoo-flow' ),
 			'internal_infrastructure' => __( 'Internal Infrastructure', 'reactwoo-flow' ),
+			'managed_maintenance'     => __( 'Managed Maintenance', 'reactwoo-flow' ),
 		);
 	}
 
@@ -127,6 +128,8 @@ class RWF_CPT {
 			'failed_qa'               => __( 'Failed QA', 'reactwoo-flow' ),
 			'ready_for_release'       => __( 'Ready for Release', 'reactwoo-flow' ),
 			'released'                => __( 'Released', 'reactwoo-flow' ),
+			'in_progress'             => __( 'In Progress', 'reactwoo-flow' ),
+			'resolved'                => __( 'Resolved', 'reactwoo-flow' ),
 			'closed'                  => __( 'Closed', 'reactwoo-flow' ),
 			'duplicate'               => __( 'Duplicate', 'reactwoo-flow' ),
 			'wont_fix'                => __( "Won't Fix", 'reactwoo-flow' ),
@@ -140,10 +143,12 @@ class RWF_CPT {
 	 */
 	public static function get_status_transition_map() {
 		return array(
-			'new'                     => array( 'needs_triage', 'awaiting_information', 'confirmed', 'closed', 'duplicate', 'wont_fix' ),
-			'needs_triage'            => array( 'awaiting_information', 'confirmed', 'ready_for_specification', 'closed', 'duplicate', 'wont_fix' ),
-			'awaiting_information'    => array( 'needs_triage', 'confirmed', 'closed', 'duplicate', 'wont_fix' ),
-			'confirmed'               => array( 'ready_for_specification', 'ready_for_development', 'closed', 'duplicate', 'wont_fix' ),
+			'new'                     => array( 'needs_triage', 'awaiting_information', 'confirmed', 'in_progress', 'closed', 'duplicate', 'wont_fix' ),
+			'needs_triage'            => array( 'awaiting_information', 'confirmed', 'ready_for_specification', 'in_progress', 'resolved', 'closed', 'duplicate', 'wont_fix' ),
+			'awaiting_information'    => array( 'needs_triage', 'confirmed', 'in_progress', 'resolved', 'closed', 'duplicate', 'wont_fix' ),
+			'confirmed'               => array( 'ready_for_specification', 'ready_for_development', 'in_progress', 'closed', 'duplicate', 'wont_fix' ),
+			'in_progress'             => array( 'awaiting_information', 'resolved', 'ready_for_specification', 'closed' ),
+			'resolved'                => array( 'closed', 'needs_triage' ),
 			'ready_for_specification' => array( 'ready_for_development', 'closed', 'duplicate', 'wont_fix' ),
 			'ready_for_development'   => array( 'in_development', 'closed', 'duplicate', 'wont_fix' ),
 			'in_development'          => array( 'ready_for_qa', 'closed' ),
@@ -220,7 +225,24 @@ class RWF_CPT {
 			'website_form'   => __( 'Website Form', 'reactwoo-flow' ),
 			'customer_call'  => __( 'Customer Call', 'reactwoo-flow' ),
 			'developer_note' => __( 'Developer Note', 'reactwoo-flow' ),
+			'customer_portal' => __( 'Customer Portal (My Account)', 'reactwoo-flow' ),
+			'managed_site'    => __( 'Managed Site (Get support)', 'reactwoo-flow' ),
+			'system_event'    => __( 'System Event', 'reactwoo-flow' ),
 			'other'          => __( 'Other', 'reactwoo-flow' ),
+		);
+	}
+
+	/**
+	 * Customer-facing support request categories (Connect plan §8).
+	 *
+	 * @return array
+	 */
+	public static function get_support_categories() {
+		return array(
+			'website_change' => __( 'Website change', 'reactwoo-flow' ),
+			'problem'        => __( 'Report a problem', 'reactwoo-flow' ),
+			'improvement'    => __( 'Improve my website', 'reactwoo-flow' ),
+			'question'       => __( 'Ask a question', 'reactwoo-flow' ),
 		);
 	}
 
@@ -397,6 +419,37 @@ class RWF_CPT {
 						'label'       => __( 'UX Model', 'reactwoo-flow' ),
 						'type'        => 'text',
 						'description' => __( 'Leave empty to use the site default model.', 'reactwoo-flow' ),
+					),
+				),
+			),
+			'support'      => array(
+				'title'  => __( 'Managed Site Support', 'reactwoo-flow' ),
+				'fields' => array(
+					'support_category' => array(
+						'label'   => __( 'Support Category', 'reactwoo-flow' ),
+						'type'    => 'select',
+						'options' => self::get_support_categories(),
+					),
+					'customer_user_id' => array(
+						'label' => __( 'Customer User ID', 'reactwoo-flow' ),
+						'type'  => 'text',
+					),
+					'subscription_id'  => array(
+						'label' => __( 'Subscription ID', 'reactwoo-flow' ),
+						'type'  => 'text',
+					),
+					'managed_site_id'  => array(
+						'label' => __( 'Managed Site ID', 'reactwoo-flow' ),
+						'type'  => 'text',
+					),
+					'page_url'         => array(
+						'label' => __( 'Page URL', 'reactwoo-flow' ),
+						'type'  => 'url',
+					),
+					'dedupe_key'       => array(
+						'label'       => __( 'Dedupe Key', 'reactwoo-flow' ),
+						'type'        => 'text',
+						'description' => __( 'Set by the system that created the item. Repeat requests with the same key return this item.', 'reactwoo-flow' ),
 					),
 				),
 			),

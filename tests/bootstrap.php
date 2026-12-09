@@ -32,6 +32,13 @@ if ( ! class_exists( 'WP_Error' ) ) {
 		public function get_error_data() {
 			return $this->data;
 		}
+
+		/**
+		 * @return string
+		 */
+		public function get_error_code() {
+			return $this->code;
+		}
 	}
 }
 
@@ -241,6 +248,59 @@ if ( ! class_exists( 'WP_Query' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_insert_post' ) ) {
+	/**
+	 * @param array<string, mixed> $postarr Post data.
+	 * @return int|WP_Error
+	 */
+	function wp_insert_post( $postarr, $wp_error = false ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		if ( ! empty( $GLOBALS['rwf_test_insert_fail'] ) ) {
+			return new WP_Error( 'db_insert_error', 'Insert failed.' );
+		}
+		$GLOBALS['rwf_test_next_post_id'] = isset( $GLOBALS['rwf_test_next_post_id'] ) ? $GLOBALS['rwf_test_next_post_id'] + 1 : 1000;
+		$id = $GLOBALS['rwf_test_next_post_id'];
+		$GLOBALS['rwf_test_posts'][ $id ]     = $postarr;
+		$GLOBALS['rwf_test_post_meta'][ $id ] = isset( $GLOBALS['rwf_test_post_meta'][ $id ] ) ? $GLOBALS['rwf_test_post_meta'][ $id ] : array();
+		return $id;
+	}
+}
+
+if ( ! function_exists( 'add_option' ) ) {
+	function add_option( $option, $value = '', $deprecated = '', $autoload = 'yes' ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		if ( array_key_exists( $option, $GLOBALS['rwf_test_options'] ) ) {
+			return false;
+		}
+		$GLOBALS['rwf_test_options'][ $option ] = $value;
+		return true;
+	}
+}
+
+if ( ! function_exists( 'delete_option' ) ) {
+	function delete_option( $option ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		unset( $GLOBALS['rwf_test_options'][ $option ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'is_email' ) ) {
+	function is_email( $email ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		return false !== filter_var( $email, FILTER_VALIDATE_EMAIL ) ? $email : false;
+	}
+}
+
+if ( ! function_exists( 'do_action' ) ) {
+	function do_action( $hook, ...$args ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		$GLOBALS['rwf_test_actions'][] = array( $hook, $args );
+	}
+}
+
+if ( ! function_exists( 'wp_mail' ) ) {
+	function wp_mail( $to, $subject, $message ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		$GLOBALS['rwf_test_mail'][] = array( $to, $subject, $message );
+		return true;
+	}
+}
+
 $base = dirname( __DIR__ ) . '/reactwoo-flow/includes/';
 require_once $base . 'class-rwf-capabilities.php';
 require_once $base . 'class-rwf-cpt.php';
@@ -260,3 +320,4 @@ require_once $base . 'integrations/class-rwf-integration-github.php';
 require_once $base . 'integrations/class-rwf-integration-confluence.php';
 require_once $base . 'integrations/class-rwf-integration-cursor-mcp.php';
 require_once $base . 'class-rwf-integrations.php';
+require_once $base . 'class-rwf-intake.php';

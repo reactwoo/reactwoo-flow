@@ -12,6 +12,26 @@
 
 ---
 
+## v0.7.0
+
+Managed-site support intake (ReactWoo Connect P2-05).
+
+### Added
+
+- `RWF_Intake::create_item( $args )`: a PHP API for trusted server-side callers (the Support Portal on the same site). It validates the request, records the source, customer, subscription, managed site, page URL and allowed environment fields, moves the item to Needs Triage and fires `rwf_item_created`. It does no authentication of its own; callers must already have verified the customer or the signed site request.
+- Idempotency: a `dedupe_key` returns the item created first instead of a duplicate. An `add_option` lock stops two simultaneous requests with the same key from both inserting; a lock older than 60 seconds is ignored.
+- Support categories (Website change, Report a problem, Improve my website, Ask a question). They are required for the `customer_portal`, `managed_site` and `support_email` sources.
+- Sources `customer_portal`, `managed_site`, `system_event`; product `managed_maintenance`.
+- **Managed Site Support** field group on the item editor.
+- Statuses **In Progress** and **Resolved** for support work. A resolved item can be closed or reopened to Needs Triage.
+
+### Changed
+
+- Created items have no post author, so a customer's session never owns a Flow item.
+- The intake notification email is skipped when the admin classes aren't loaded.
+
+---
+
 ## v0.6.1
 
 GitHub settings UX — product repo selects and per-repo webhook secrets.

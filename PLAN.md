@@ -161,6 +161,7 @@ Formal phase docs live under `docs/phases/`.
 | [Phase 6](docs/phases/phase-6.md) | Delivery visibility, extended automation, items REST | Complete (v0.4.0) |
 | [Phase 7](docs/phases/phase-7.md) | Triage delivery hints, Jira epic linking | Complete (v0.5.0) |
 | [Phase 8](docs/phases/phase-8.md) | GitHub webhooks for PR/CI sync | Complete (v0.6.0) |
+| Connect P2-05 | Managed-site support intake API (`RWF_Intake::create_item()`), support categories and statuses. Plan: react-cloud `docs/connect/phase-2/README.md` | Complete (v0.7.0) |
 
 ---
 
