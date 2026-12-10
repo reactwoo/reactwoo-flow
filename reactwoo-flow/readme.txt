@@ -5,7 +5,7 @@ Tested up to: 6.8
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 0.7.0
+Stable tag: 0.8.0
 
 Internal ReactWoo operations platform for intake, triage, and agent orchestration.
 
@@ -20,6 +20,9 @@ ReactWoo Flow manages product ideas, support tickets, bug reports, and release t
 3. Configure agent providers under **ReactWoo Flow → Settings**.
 
 == Changelog ==
+
+= 0.8.0 =
+* Email fallback for support (ReactWoo Connect P2-06): support emails become Flow items that are held until the sender is verified, by the account holder confirming a link or by an operator. Off until a transport is set up (WP-CLI pipe or IMAP).
 
 = 0.7.0 =
 * Managed-site support intake: RWF_Intake::create_item() PHP API for the Support Portal, support categories, In Progress and Resolved statuses.

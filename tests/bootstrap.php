@@ -295,9 +295,55 @@ if ( ! function_exists( 'do_action' ) ) {
 }
 
 if ( ! function_exists( 'wp_mail' ) ) {
-	function wp_mail( $to, $subject, $message ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
-		$GLOBALS['rwf_test_mail'][] = array( $to, $subject, $message );
+	function wp_mail( $to, $subject, $message, $headers = array() ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		$GLOBALS['rwf_test_mail'][] = array( $to, $subject, $message, $headers );
 		return true;
+	}
+}
+
+foreach ( array( 'MINUTE_IN_SECONDS' => 60, 'HOUR_IN_SECONDS' => 3600, 'DAY_IN_SECONDS' => 86400 ) as $rwf_const => $rwf_val ) {
+	if ( ! defined( $rwf_const ) ) {
+		define( $rwf_const, $rwf_val );
+	}
+}
+$GLOBALS['rwf_test_filters'] = array();
+$GLOBALS['rwf_test_users']   = array();
+if ( ! function_exists( 'apply_filters' ) ) {
+	function apply_filters( $hook, $value, ...$args ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		if ( isset( $GLOBALS['rwf_test_filters'][ $hook ] ) ) {
+			return call_user_func_array( $GLOBALS['rwf_test_filters'][ $hook ], array_merge( array( $value ), $args ) );
+		}
+		return $value;
+	}
+}
+if ( ! function_exists( 'get_user_by' ) ) {
+	function get_user_by( $field, $value ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		foreach ( $GLOBALS['rwf_test_users'] as $user ) {
+			if ( 'email' === $field && strtolower( $user->user_email ) === strtolower( $value ) ) {
+				return $user;
+			}
+		}
+		return false;
+	}
+}
+if ( ! function_exists( 'wp_salt' ) ) {
+	function wp_salt( $scheme = 'auth' ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		return 'test-salt-' . $scheme;
+	}
+}
+if ( ! function_exists( 'home_url' ) ) {
+	function home_url( $path = '' ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		return 'https://reactwoo.example' . $path;
+	}
+}
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $args, $url ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		return $url . '?' . http_build_query( $args );
+	}
+}
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		return parse_url( $url, $component ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
 	}
 }
 
@@ -321,3 +367,4 @@ require_once $base . 'integrations/class-rwf-integration-confluence.php';
 require_once $base . 'integrations/class-rwf-integration-cursor-mcp.php';
 require_once $base . 'class-rwf-integrations.php';
 require_once $base . 'class-rwf-intake.php';
+require_once $base . 'class-rwf-email-intake.php';

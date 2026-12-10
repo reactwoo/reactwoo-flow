@@ -950,6 +950,19 @@ class RWF_CPT {
 			return new WP_Error( 'rwf_invalid_status_transition', __( 'That workflow transition is not available from the current status.', 'reactwoo-flow' ) );
 		}
 
+		/**
+		 * Allow or refuse a workflow transition (for example an unverified email request).
+		 *
+		 * @param bool|WP_Error $allowed    True to allow, or a WP_Error explaining why not.
+		 * @param int           $post_id    Item ID.
+		 * @param string        $current    Current status.
+		 * @param string        $new_status Requested status.
+		 */
+		$allowed = function_exists( 'apply_filters' ) ? apply_filters( 'rwf_status_transition_allowed', true, $post_id, $current_status, $new_status ) : true;
+		if ( true !== $allowed ) {
+			return is_wp_error( $allowed ) ? $allowed : new WP_Error( 'rwf_transition_refused', __( 'That workflow transition is not allowed for this item.', 'reactwoo-flow' ) );
+		}
+
 		self::update_meta( $post_id, 'status', $new_status );
 		self::update_meta( $post_id, 'status_changed_at', current_time( 'mysql' ) );
 
