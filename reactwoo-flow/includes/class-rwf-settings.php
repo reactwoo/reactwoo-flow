@@ -16,6 +16,14 @@ class RWF_Settings {
 	const OPTION_GROUP = 'rwf_settings';
 
 	/**
+	 * Global GitHub webhook secret.
+	 *
+	 * Not the legacy rwf_github_webhook_secret option, which is only read
+	 * while migrating the old product map.
+	 */
+	const GITHUB_GLOBAL_WEBHOOK_SECRET = 'rwf_github_global_webhook_secret';
+
+	/**
 	 * Add hooks.
 	 */
 	public static function init() {
@@ -282,7 +290,14 @@ class RWF_Settings {
 					'yes' => __( 'Yes', 'reactwoo-flow' ),
 				),
 				'default'     => '',
-				'description' => __( 'When enabled, GitHub can POST pull_request and status events to the callback URL. Each mapped repository uses its own webhook secret.', 'reactwoo-flow' ),
+				'description' => __( 'When enabled, GitHub can POST pull_request and status events to the callback URL. The global webhook secret is checked first, then the matching per-product secret.', 'reactwoo-flow' ),
+			),
+			self::GITHUB_GLOBAL_WEBHOOK_SECRET => array(
+				'label'             => __( 'GitHub Webhook Secret', 'reactwoo-flow' ),
+				'type'              => 'secret',
+				'section'           => 'github',
+				'sanitize_callback' => array( __CLASS__, 'sanitize_github_global_webhook_secret' ),
+				'description'       => __( 'Shared secret used to verify webhooks from every repository. Leave blank to keep the saved secret.', 'reactwoo-flow' ),
 			),
 		);
 	}
@@ -340,6 +355,66 @@ class RWF_Settings {
 	 */
 	public static function sanitize_secret( $value ) {
 		return sanitize_text_field( (string) $value );
+	}
+
+	/**
+	 * Saved global GitHub webhook secret.
+	 *
+	 * Stored like the other integration secrets. The settings screen never prints it.
+	 *
+	 * @return string
+	 */
+	public static function get_github_global_webhook_secret() {
+		return (string) get_option( self::GITHUB_GLOBAL_WEBHOOK_SECRET, '' );
+	}
+
+	/**
+	 * Whether a global GitHub webhook secret is saved.
+	 *
+	 * @return bool
+	 */
+	public static function has_github_global_webhook_secret() {
+		return '' !== self::get_github_global_webhook_secret();
+	}
+
+	/**
+	 * Save a replacement secret, keep the saved one when the field is blank, or clear it.
+	 *
+	 * Clearing is a separate checkbox. A blank field on its own does not wipe the secret.
+	 * A non-empty value replaces the saved secret even if that checkbox is ticked.
+	 *
+	 * @param string $value Raw setting value.
+	 * @return string
+	 */
+	public static function sanitize_github_global_webhook_secret( $value ) {
+		$value = sanitize_text_field( (string) $value );
+		if ( '' !== $value ) {
+			return $value;
+		}
+
+		if ( self::github_global_webhook_secret_clear_requested() ) {
+			return '';
+		}
+
+		return self::get_github_global_webhook_secret();
+	}
+
+	/**
+	 * Whether the settings form asked to remove the global webhook secret.
+	 *
+	 * Options.php has already checked the settings nonce before this runs.
+	 *
+	 * @return bool
+	 */
+	private static function github_global_webhook_secret_clear_requested() {
+		$field = self::GITHUB_GLOBAL_WEBHOOK_SECRET . '_clear';
+		if ( ! isset( $_POST[ $field ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			return false;
+		}
+
+		$clear = sanitize_text_field( wp_unslash( (string) $_POST[ $field ] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+
+		return ( '1' === $clear || 'yes' === $clear );
 	}
 
 	/**
