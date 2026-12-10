@@ -178,6 +178,7 @@ class RWF_Admin {
 				'loadingRepositories'   => __( 'Loading repositories from GitHub…', 'reactwoo-flow' ),
 				'repositoriesLoaded'    => __( 'Repositories loaded. Choose one per product.', 'reactwoo-flow' ),
 				'repositoriesFailed'    => __( 'Could not load repositories. Check the token and try saving again.', 'reactwoo-flow' ),
+				'tokenRejected'         => RWF_Integration_GitHub::rejected_token_message(),
 				'selectRepository'      => __( '— Select repository —', 'reactwoo-flow' ),
 				'saveTokenToLoadRepos'  => __( 'Save a GitHub personal access token to load repository choices.', 'reactwoo-flow' ),
 			);

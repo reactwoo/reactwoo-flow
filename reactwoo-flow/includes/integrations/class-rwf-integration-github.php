@@ -33,13 +33,7 @@ class RWF_Integration_GitHub {
 			return new WP_Error( 'rwf_github_not_configured', __( 'GitHub is not configured.', 'reactwoo-flow' ) );
 		}
 
-		$result = RWF_Integration_Http::request_json(
-			'GET',
-			'https://api.github.com/user',
-			array(
-				'headers' => self::auth_headers(),
-			)
-		);
+		$result = self::github_request( 'GET', 'https://api.github.com/user' );
 
 		if ( is_wp_error( $result ) ) {
 			return $result;
@@ -75,6 +69,9 @@ class RWF_Integration_GitHub {
 
 		if ( '' !== $pr_url ) {
 			$pull = self::fetch_pull_by_url( $pr_url );
+			if ( is_wp_error( $pull ) ) {
+				return $pull;
+			}
 		}
 
 		if ( null === $pull ) {
@@ -84,6 +81,9 @@ class RWF_Integration_GitHub {
 			}
 			if ( '' !== $branch ) {
 				$pull = self::find_pull_by_branch( $branch, $repository );
+				if ( is_wp_error( $pull ) ) {
+					return $pull;
+				}
 			}
 		}
 
@@ -170,13 +170,16 @@ class RWF_Integration_GitHub {
 	 */
 	public static function list_accessible_repositories() {
 		if ( '' === RWF_Settings::get( 'rwf_github_token' ) ) {
-			return new WP_Error( 'rwf_github_not_configured', __( 'GitHub token is not configured.', 'reactwoo-flow' ) );
+			return new WP_Error(
+				'rwf_github_not_configured',
+				__( 'GitHub token is not configured.', 'reactwoo-flow' ),
+				array( 'status' => 400 )
+			);
 		}
 
-		$repos   = array();
-		$seen    = array();
-		$page    = 1;
-		$headers = self::auth_headers();
+		$repos = array();
+		$seen  = array();
+		$page  = 1;
 
 		while ( $page <= 5 ) {
 			$query = add_query_arg(
@@ -190,13 +193,7 @@ class RWF_Integration_GitHub {
 				'https://api.github.com/user/repos'
 			);
 
-			$result = RWF_Integration_Http::request_json(
-				'GET',
-				$query,
-				array(
-					'headers' => $headers,
-				)
-			);
+			$result = self::github_request( 'GET', $query );
 
 			if ( is_wp_error( $result ) ) {
 				return $result;
@@ -549,16 +546,13 @@ class RWF_Integration_GitHub {
 			return '';
 		}
 
-		$result = RWF_Integration_Http::request_json(
+		$result = self::github_request(
 			'GET',
 			sprintf(
 				'https://api.github.com/repos/%s/%s/commits/%s/status',
 				$repo['owner'],
 				$repo['repo'],
 				rawurlencode( $sha )
-			),
-			array(
-				'headers' => self::auth_headers(),
 			)
 		);
 
@@ -598,32 +592,25 @@ class RWF_Integration_GitHub {
 
 	/**
 	 * @param string $pr_url Pull request URL.
-	 * @return array<string, mixed>|null
+	 * @return array<string, mixed>|WP_Error|null
 	 */
 	private static function fetch_pull_by_url( $pr_url ) {
 		if ( ! preg_match( '#github\.com/([^/]+)/([^/]+)/pull/(\d+)#i', $pr_url, $matches ) ) {
 			return null;
 		}
 
-		$result = RWF_Integration_Http::request_json(
+		$result = self::github_request(
 			'GET',
-			sprintf( 'https://api.github.com/repos/%s/%s/pulls/%d', $matches[1], $matches[2], (int) $matches[3] ),
-			array(
-				'headers' => self::auth_headers(),
-			)
+			sprintf( 'https://api.github.com/repos/%s/%s/pulls/%d', $matches[1], $matches[2], (int) $matches[3] )
 		);
 
-		if ( is_wp_error( $result ) || ! is_array( $result['data'] ) ) {
-			return null;
-		}
-
-		return $result['data'];
+		return self::payload_or_lookup_error( $result );
 	}
 
 	/**
 	 * @param string $branch     Branch name.
 	 * @param string $repository owner/repo.
-	 * @return array<string, mixed>|null
+	 * @return array<string, mixed>|WP_Error|null
 	 */
 	private static function find_pull_by_branch( $branch, $repository ) {
 		$repo = self::parse_repository( $repository );
@@ -639,19 +626,204 @@ class RWF_Integration_GitHub {
 			sprintf( 'https://api.github.com/repos/%s/%s/pulls', $repo['owner'], $repo['repo'] )
 		);
 
+		$result = self::github_request( 'GET', $query );
+
+		if ( is_wp_error( $result ) ) {
+			return self::should_surface_api_error( $result ) ? $result : null;
+		}
+
+		if ( ! is_array( $result['data'] ) || empty( $result['data'][0] ) || ! is_array( $result['data'][0] ) ) {
+			return null;
+		}
+
+		return $result['data'][0];
+	}
+
+	/**
+	 * Message shown when GitHub rejects the saved token.
+	 *
+	 * The wording is fixed so the token, or any part of it, is never included.
+	 *
+	 * @return string
+	 */
+	public static function rejected_token_message() {
+		return __( 'GitHub rejected the saved token. Check it has not expired and has access to the mapped repositories.', 'reactwoo-flow' );
+	}
+
+	/**
+	 * Authenticated GitHub API call.
+	 *
+	 * Failures are normalised before they reach REST or Settings. The saved token is never copied into the error.
+	 *
+	 * @param string $method HTTP method.
+	 * @param string $url    Request URL.
+	 * @return array{code: int, data: mixed, body: string}|WP_Error
+	 */
+	private static function github_request( $method, $url ) {
 		$result = RWF_Integration_Http::request_json(
-			'GET',
-			$query,
+			$method,
+			$url,
 			array(
 				'headers' => self::auth_headers(),
 			)
 		);
 
-		if ( is_wp_error( $result ) || ! is_array( $result['data'] ) || empty( $result['data'][0] ) ) {
+		if ( is_wp_error( $result ) ) {
+			return self::normalize_api_error( $result );
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Map a GitHub HTTP or transport failure onto a REST-safe error.
+	 *
+	 * @param WP_Error $error Error from RWF_Integration_Http::request_json.
+	 * @return WP_Error
+	 */
+	private static function normalize_api_error( WP_Error $error ) {
+		$data      = $error->get_error_data();
+		$data      = is_array( $data ) ? $data : array();
+		$http_code = isset( $data['http_code'] ) ? (int) $data['http_code'] : 0;
+		$status    = isset( $data['status'] ) ? (int) $data['status'] : 0;
+		$code      = $error->get_error_code();
+
+		if ( 429 === $http_code || self::message_contains( $error->get_error_message(), 'rate limit' ) ) {
+			return new WP_Error(
+				'rwf_github_rate_limited',
+				__( 'GitHub is rate limiting requests. Try again in a moment.', 'reactwoo-flow' ),
+				array(
+					'status'    => 502,
+					'http_code' => $http_code ? $http_code : 429,
+				)
+			);
+		}
+
+		if ( 401 === $http_code || 403 === $http_code ) {
+			return new WP_Error(
+				'rwf_github_unauthorized',
+				self::rejected_token_message(),
+				array(
+					'status'    => $http_code,
+					'http_code' => $http_code,
+				)
+			);
+		}
+
+		if ( 'http_request_failed' === $code || 0 === $http_code ) {
+			$timeout = 504 === $status || self::is_timeout_message( $error->get_error_message() );
+
+			return new WP_Error(
+				'http_request_failed',
+				$timeout
+					? __( 'GitHub did not respond in time. Try again in a moment.', 'reactwoo-flow' )
+					: __( 'GitHub could not be reached. Try again in a moment.', 'reactwoo-flow' ),
+				array(
+					'status' => $timeout ? 504 : 502,
+				)
+			);
+		}
+
+		if ( 408 === $http_code || 504 === $http_code ) {
+			$status = 504;
+		} elseif ( 502 !== $status && 504 !== $status ) {
+			$status = 502;
+		}
+
+		$message = self::redact_token( $error->get_error_message() );
+		if ( '' === trim( $message ) ) {
+			$message = __( 'GitHub could not be reached. Try again in a moment.', 'reactwoo-flow' );
+		}
+
+		return new WP_Error(
+			'' !== $code ? $code : 'rwf_integration_http_error',
+			$message,
+			array(
+				'status'    => $status,
+				'http_code' => $http_code,
+			)
+		);
+	}
+
+	/**
+	 * Return a pull payload, or an error worth showing. A missing pull stays null.
+	 *
+	 * @param array{code: int, data: mixed, body: string}|WP_Error $result API result.
+	 * @return array<string, mixed>|WP_Error|null
+	 */
+	private static function payload_or_lookup_error( $result ) {
+		if ( is_wp_error( $result ) ) {
+			return self::should_surface_api_error( $result ) ? $result : null;
+		}
+
+		if ( ! is_array( $result['data'] ) ) {
 			return null;
 		}
 
-		return $result['data'][0];
+		return $result['data'];
+	}
+
+	/**
+	 * Whether a lookup failure should be reported instead of treated as "not found".
+	 *
+	 * @param WP_Error $error Normalised API error.
+	 * @return bool
+	 */
+	private static function should_surface_api_error( WP_Error $error ) {
+		if ( 'rwf_github_unauthorized' === $error->get_error_code() ) {
+			return true;
+		}
+
+		$data   = $error->get_error_data();
+		$data   = is_array( $data ) ? $data : array();
+		$http   = isset( $data['http_code'] ) ? (int) $data['http_code'] : 0;
+		$status = isset( $data['status'] ) ? (int) $data['status'] : 0;
+
+		if ( 404 === $http ) {
+			return false;
+		}
+
+		return in_array( $status, array( 502, 504 ), true );
+	}
+
+	/**
+	 * Remove the saved token from text that might be shown or stored.
+	 *
+	 * @param string $text Candidate text.
+	 * @return string
+	 */
+	private static function redact_token( $text ) {
+		$text  = (string) $text;
+		$token = (string) RWF_Settings::get( 'rwf_github_token' );
+
+		if ( '' === $token || '' === $text || false === strpos( $text, $token ) ) {
+			return $text;
+		}
+
+		return str_replace( $token, '[redacted]', $text );
+	}
+
+	/**
+	 * Case-insensitive substring check.
+	 *
+	 * @param string $haystack Text to search.
+	 * @param string $needle   Term to find.
+	 * @return bool
+	 */
+	private static function message_contains( $haystack, $needle ) {
+		return false !== strpos( strtolower( (string) $haystack ), strtolower( (string) $needle ) );
+	}
+
+	/**
+	 * Whether a transport message describes a timeout.
+	 *
+	 * @param string $message Error message.
+	 * @return bool
+	 */
+	private static function is_timeout_message( $message ) {
+		return self::message_contains( $message, 'timed out' )
+			|| self::message_contains( $message, 'timeout' )
+			|| self::message_contains( $message, 'curl error 28' );
 	}
 
 	/**

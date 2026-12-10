@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- GitHub API auth failures (401 and 403) now return that status, with the code `rwf_github_unauthorized`, instead of HTTP 500. Network failures return 502 and timeouts return 504. Settings explains when GitHub rejects the saved token.
+
 ### Removed
 
 ---

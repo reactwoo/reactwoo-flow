@@ -204,6 +204,11 @@
 	color: #b32d2e;
 }
 
+#rwf-github-repos-status.rwf-status-error {
+	color: #b32d2e;
+	font-weight: 600;
+}
+
 .rwf-status-muted {
 	color: #646970;
 }
