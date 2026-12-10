@@ -159,8 +159,12 @@ class RWF_Integration_GitHub {
 	 * @return bool
 	 */
 	public static function is_webhook_enabled() {
-		return RWF_Settings::is_yes( 'rwf_github_webhook_enabled' )
-			&& RWF_Settings::has_github_webhook_secrets();
+		if ( ! RWF_Settings::is_yes( 'rwf_github_webhook_enabled' ) ) {
+			return false;
+		}
+
+		return RWF_Settings::has_github_global_webhook_secret()
+			|| RWF_Settings::has_github_webhook_secrets();
 	}
 
 	/**
@@ -240,16 +244,37 @@ class RWF_Integration_GitHub {
 	 * @return bool
 	 */
 	public static function verify_webhook_signature( $body, $signature, $repository_full_name = '' ) {
+		$signature = (string) $signature;
+		if ( '' === $signature || 0 !== stripos( $signature, 'sha256=' ) ) {
+			return false;
+		}
+
+		$global = RWF_Settings::get_github_global_webhook_secret();
+		if ( '' !== $global && self::webhook_signature_matches( $body, $signature, $global ) ) {
+			return true;
+		}
+
 		$secret = RWF_Settings::get_github_webhook_secret_for_repository( $repository_full_name );
-		if ( '' === $secret || '' === $signature ) {
+		if ( '' === $secret ) {
 			return false;
 		}
 
-		if ( 0 !== stripos( $signature, 'sha256=' ) ) {
+		return self::webhook_signature_matches( $body, $signature, $secret );
+	}
+
+	/**
+	 * Compare a GitHub signature header with the HMAC for one secret.
+	 *
+	 * @param string $body      Raw request body.
+	 * @param string $signature X-Hub-Signature-256 header value.
+	 * @param string $secret    Webhook secret. Never log this value.
+	 * @return bool
+	 */
+	private static function webhook_signature_matches( $body, $signature, $secret ) {
+		$expected = 'sha256=' . hash_hmac( 'sha256', (string) $body, (string) $secret );
+		if ( strlen( $expected ) !== strlen( $signature ) ) {
 			return false;
 		}
-
-		$expected = 'sha256=' . hash_hmac( 'sha256', (string) $body, $secret );
 
 		return hash_equals( $expected, $signature );
 	}

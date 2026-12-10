@@ -90,7 +90,7 @@ $sections = array(
 							/>
 						</p>
 						<p class="description">
-							<?php esc_html_e( 'Add this URL to each mapped repository webhook in GitHub (pull_request and status events). Use the per-product webhook secret from the map below in each repo’s GitHub webhook settings.', 'reactwoo-flow' ); ?>
+							<?php esc_html_e( 'Add this URL to each repository webhook in GitHub (pull_request and status events). Use the global webhook secret, or a per-product secret from the map when a repository needs its own.', 'reactwoo-flow' ); ?>
 						</p>
 						<?php
 						$webhook_received_at = get_option( 'rwf_github_webhook_last_received_at', '' );
@@ -140,6 +140,37 @@ $sections = array(
 											class="large-text code"
 											rows="8"
 										><?php echo esc_textarea( RWF_Settings::get( $option_key ) ); ?></textarea>
+									<?php elseif ( 'secret' === $definition['type'] ) : ?>
+										<?php $has_saved_secret = '' !== RWF_Settings::get( $option_key ); ?>
+										<p class="description rwf-secret-status">
+											<?php
+											echo esc_html(
+												$has_saved_secret
+													? __( 'A webhook secret is saved.', 'reactwoo-flow' )
+													: __( 'No webhook secret is saved.', 'reactwoo-flow' )
+											);
+											?>
+										</p>
+										<input
+											id="<?php echo esc_attr( $option_key ); ?>"
+											name="<?php echo esc_attr( $option_key ); ?>"
+											type="password"
+											class="regular-text"
+											value=""
+											placeholder="<?php echo esc_attr( $has_saved_secret ? '••••••••' : __( 'Secret from the GitHub webhook', 'reactwoo-flow' ) ); ?>"
+											autocomplete="new-password"
+										/>
+										<?php if ( $has_saved_secret ) : ?>
+											<label for="<?php echo esc_attr( $option_key ); ?>_clear">
+												<input
+													type="checkbox"
+													id="<?php echo esc_attr( $option_key ); ?>_clear"
+													name="<?php echo esc_attr( $option_key ); ?>_clear"
+													value="1"
+												/>
+												<?php esc_html_e( 'Clear the saved webhook secret', 'reactwoo-flow' ); ?>
+											</label>
+										<?php endif; ?>
 									<?php else : ?>
 										<input
 											id="<?php echo esc_attr( $option_key ); ?>"

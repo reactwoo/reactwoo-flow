@@ -4,6 +4,8 @@
 
 ### Added
 
+- Settings: a global GitHub webhook secret. Signature checks use it first, then the matching per-product secret. Leaving the field blank keeps the saved secret, and clearing it is a separate tick box. The saved value is not shown again.
+
 ### Changed
 
 ### Fixed
