@@ -237,7 +237,7 @@
 				return;
 			}
 
-			$status.text(settings.loadingRepositories || '');
+			$status.removeClass('rwf-status-error').text(settings.loadingRepositories || '');
 
 			window.fetch(settings.repositoriesUrl, {
 				headers: {
@@ -245,19 +245,37 @@
 				}
 			})
 				.then(function (response) {
-					return parseRestResponse(response, settings.repositoriesFailed || 'Failed to load repositories.');
+					return response.json().then(function (body) {
+						return { ok: response.ok, status: response.status, body: body };
+					}).catch(function () {
+						return { ok: response.ok, status: response.status, body: null };
+					});
 				})
-				.then(function (body) {
+				.then(function (result) {
+					var body = result.body;
+
+					if (!result.ok || !body) {
+						var error = new Error((body && body.message) || settings.repositoriesFailed || 'Failed to load repositories.');
+						error.code = body && body.code ? body.code : '';
+						error.status = result.status;
+						throw error;
+					}
+
 					var repositories = body && body.repositories ? body.repositories : [];
 
 					$selects.each(function () {
 						populateGithubRepoSelect($(this), repositories);
 					});
 
-					$status.text(settings.repositoriesLoaded || '');
+					$status.removeClass('rwf-status-error').text(settings.repositoriesLoaded || '');
 				})
 				.catch(function (error) {
-					$status.text(error.message || settings.repositoriesFailed || '');
+					var authRejected = error && (error.code === 'rwf_github_unauthorized' || error.status === 401 || error.status === 403);
+					var message = authRejected && settings.tokenRejected
+						? settings.tokenRejected
+						: ((error && error.message) || settings.repositoriesFailed || '');
+
+					$status.addClass('rwf-status-error').attr('role', 'alert').text(message);
 				});
 		}
 

@@ -39,6 +39,15 @@ if ( ! class_exists( 'WP_Error' ) ) {
 		public function get_error_code() {
 			return $this->code;
 		}
+
+		/**
+		 * @param string $code Optional error code.
+		 * @return string
+		 */
+		public function get_error_message( $code = '' ) {
+			unset( $code );
+			return (string) $this->message;
+		}
 	}
 }
 
@@ -344,6 +353,49 @@ if ( ! function_exists( 'add_query_arg' ) ) {
 if ( ! function_exists( 'wp_parse_url' ) ) {
 	function wp_parse_url( $url, $component = -1 ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
 		return parse_url( $url, $component ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
+	}
+}
+
+$GLOBALS['rwf_test_http_requests'] = array();
+$GLOBALS['rwf_test_http_handler']  = null;
+
+if ( ! function_exists( 'wp_remote_request' ) ) {
+	/**
+	 * @param string               $url  Request URL.
+	 * @param array<string, mixed> $args Request arguments.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	function wp_remote_request( $url, $args = array() ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		$GLOBALS['rwf_test_http_requests'][] = array(
+			'url'  => $url,
+			'args' => $args,
+		);
+
+		if ( isset( $GLOBALS['rwf_test_http_handler'] ) && is_callable( $GLOBALS['rwf_test_http_handler'] ) ) {
+			return call_user_func( $GLOBALS['rwf_test_http_handler'], $url, $args );
+		}
+
+		return new WP_Error( 'http_request_failed', 'No HTTP handler configured.' );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_response_code' ) ) {
+	/**
+	 * @param array<string, mixed>|WP_Error $response HTTP response.
+	 * @return int
+	 */
+	function wp_remote_retrieve_response_code( $response ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		return ( is_array( $response ) && isset( $response['response']['code'] ) ) ? (int) $response['response']['code'] : 0;
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
+	/**
+	 * @param array<string, mixed>|WP_Error $response HTTP response.
+	 * @return string
+	 */
+	function wp_remote_retrieve_body( $response ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		return ( is_array( $response ) && isset( $response['body'] ) ) ? (string) $response['body'] : '';
 	}
 }
 
