@@ -12,6 +12,19 @@
 
 ---
 
+## v0.9.0
+
+### Added
+
+- Incident queue for maintenance-hub incidents (Connect P3-04). Items with source `system_event` wait for an agent (Claude or Grok).
+  - `GET /reactwoo-flow/v1/incidents` lists open incidents, oldest first, with who has claimed each and when its fallback email is due.
+  - `POST /reactwoo-flow/v1/incidents/<id>/claim` with `{"agent":"claude"}` claims one. A claim by another agent returns 409. Claiming changes nothing on a website.
+  - If an incident is neither claimed nor moved on from Needs Triage within 30 minutes, support@reactwoo.com is emailed once. Only cover time counts (07:00 to 22:00 Africa/Johannesburg, every day); outside it, the email goes at the start of the next cover period.
+  - The email carries `Auto-Submitted: auto-generated`, so email intake, which reads that mailbox, skips it.
+  - Settings: option and filter `rwf_incident_escalation` (enabled, email, minutes, start, end, timezone).
+
+---
+
 ## v0.8.2
 
 ### Added

@@ -46,6 +46,7 @@ final class RWF_Plugin {
 		RWF_REST::init();
 		RWF_Intake::init();
 		RWF_Email_Intake::init();
+		RWF_Incident_Queue::init();
 
 		add_action( 'init', array( 'RWF_Updater', 'init' ), 0 );
 	}
@@ -69,6 +70,7 @@ final class RWF_Plugin {
 		require_once RWF_PLUGIN_DIR . 'includes/class-rwf-admin.php';
 		require_once RWF_PLUGIN_DIR . 'includes/class-rwf-intake.php';
 		require_once RWF_PLUGIN_DIR . 'includes/class-rwf-email-intake.php';
+		require_once RWF_PLUGIN_DIR . 'includes/class-rwf-incident-queue.php';
 		require_once RWF_PLUGIN_DIR . 'includes/class-rwf-updater.php';
 		require_once RWF_PLUGIN_DIR . 'includes/integrations/class-rwf-integration-http.php';
 		require_once RWF_PLUGIN_DIR . 'includes/integrations/class-rwf-integration-jira.php';
