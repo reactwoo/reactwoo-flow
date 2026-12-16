@@ -5,7 +5,7 @@ Tested up to: 6.8
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 0.8.2
+Stable tag: 0.8.3
 
 Internal ReactWoo operations platform for intake, triage, and agent orchestration.
 
@@ -20,6 +20,11 @@ ReactWoo Flow manages product ideas, support tickets, bug reports, and release t
 3. Configure agent providers under **ReactWoo Flow → Settings**.
 
 == Changelog ==
+
+= 0.8.3 =
+* Added: Contact Support categories (Backups, Security, Performance, Bugs, Content, Site down / urgent, Other) alongside the original four.
+* Added: intake items store reply-to, from name, site admin email, maintenance plan and site name, and show them on the item screen.
+* Changed: the intake notification From name is the site name and the mailbox is ReactWoo's own address. Reply-To is the request's reply-to when that address is valid.
 
 = 0.8.2 =
 * Added: a global GitHub webhook secret in Settings. Signature checks use it first, then the matching per-product secret. A blank save keeps the saved secret, and clearing it is a separate tick box. The saved value is never shown in the page.

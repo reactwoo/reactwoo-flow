@@ -82,6 +82,26 @@ if ( ! function_exists( 'sanitize_textarea_field' ) ) {
 	}
 }
 
+if ( ! function_exists( 'sanitize_email' ) ) {
+	function sanitize_email( $email ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		$email = trim( (string) $email );
+		if ( strlen( $email ) < 6 || false === strpos( $email, '@' ) ) {
+			return '';
+		}
+		$clean = preg_replace( '/[^a-zA-Z0-9!#$%&\'*+\/=?^_`{|}~\.@-]/', '', $email );
+
+		return is_string( $clean ) ? $clean : '';
+	}
+}
+
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '', $scheme = 'admin' ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		unset( $scheme );
+
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+	}
+}
+
 if ( ! function_exists( 'sanitize_key' ) ) {
 	function sanitize_key( $key ) {
 		$key = strtolower( (string) $key );

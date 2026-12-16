@@ -235,6 +235,9 @@ class RWF_CPT {
 	/**
 	 * Customer-facing support request categories (Connect plan §8).
 	 *
+	 * The first four are the My Account categories. The rest are the Contact
+	 * Support types from the connector (RG-94). Keys match the portal payload.
+	 *
 	 * @return array
 	 */
 	public static function get_support_categories() {
@@ -243,6 +246,13 @@ class RWF_CPT {
 			'problem'        => __( 'Report a problem', 'reactwoo-flow' ),
 			'improvement'    => __( 'Improve my website', 'reactwoo-flow' ),
 			'question'       => __( 'Ask a question', 'reactwoo-flow' ),
+			'backups'        => __( 'Backups', 'reactwoo-flow' ),
+			'security'       => __( 'Security', 'reactwoo-flow' ),
+			'performance'    => __( 'Performance', 'reactwoo-flow' ),
+			'bugs'           => __( 'Bugs', 'reactwoo-flow' ),
+			'content'        => __( 'Content', 'reactwoo-flow' ),
+			'site_down'      => __( 'Site down / urgent', 'reactwoo-flow' ),
+			'other'          => __( 'Other', 'reactwoo-flow' ),
 		);
 	}
 
@@ -429,6 +439,29 @@ class RWF_CPT {
 						'label'   => __( 'Support Category', 'reactwoo-flow' ),
 						'type'    => 'select',
 						'options' => self::get_support_categories(),
+					),
+					'site_name'        => array(
+						'label' => __( 'Site Name', 'reactwoo-flow' ),
+						'type'  => 'text',
+					),
+					'maintenance_plan' => array(
+						'label' => __( 'Maintenance Plan', 'reactwoo-flow' ),
+						'type'  => 'text',
+					),
+					'reply_to'         => array(
+						'label'       => __( 'Reply-To', 'reactwoo-flow' ),
+						'type'        => 'email',
+						'description' => __( 'Used as Reply-To on the intake notification. The From mailbox stays a ReactWoo address.', 'reactwoo-flow' ),
+					),
+					'admin_email'      => array(
+						'label'       => __( 'Site Admin Email', 'reactwoo-flow' ),
+						'type'        => 'email',
+						'description' => __( 'Admin email of the customer site. Not used as the notification From address.', 'reactwoo-flow' ),
+					),
+					'from_name'        => array(
+						'label'       => __( 'Notification From Name', 'reactwoo-flow' ),
+						'type'        => 'text',
+						'description' => __( 'Display name on the intake notification. The mailbox is ReactWoo\'s own address.', 'reactwoo-flow' ),
 					),
 					'customer_user_id' => array(
 						'label' => __( 'Customer User ID', 'reactwoo-flow' ),

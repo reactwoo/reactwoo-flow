@@ -16,6 +16,7 @@ class IntakeCreateItemTest extends TestCase {
 		$GLOBALS['rwf_test_actions']     = array();
 		$GLOBALS['rwf_test_mail']        = array();
 		$GLOBALS['rwf_test_insert_fail'] = false;
+		unset( $GLOBALS['rwf_test_filters']['rwf_email_own_address'] );
 	}
 
 	/**
@@ -61,6 +62,11 @@ class IntakeCreateItemTest extends TestCase {
 		$this->assertSame( 'https://client.example.com/contact/', RWF_CPT::get_meta( $id, 'page_url' ) );
 		$this->assertSame( '6.9', RWF_CPT::get_meta( $id, 'wordpress_version' ) );
 		$this->assertSame( 'needs_triage', RWF_CPT::get_meta( $id, 'status' ) );
+		$this->assertSame( '', RWF_CPT::get_meta( $id, 'reply_to' ) );
+		$this->assertSame( '', RWF_CPT::get_meta( $id, 'from_name' ) );
+		$this->assertSame( '', RWF_CPT::get_meta( $id, 'admin_email' ) );
+		$this->assertSame( '', RWF_CPT::get_meta( $id, 'maintenance_plan' ) );
+		$this->assertSame( '', RWF_CPT::get_meta( $id, 'site_name' ) );
 	}
 
 	public function test_environment_only_passes_allowed_fields() {
@@ -119,6 +125,9 @@ class IntakeCreateItemTest extends TestCase {
 			'unknown category'     => array( array( 'category' => 'refund' ), 'rwf_invalid_category' ),
 			'unknown product'      => array( array( 'product' => 'nope' ), 'rwf_invalid_option' ),
 			'bad email'            => array( array( 'customer_email' => 'not-an-email' ), 'rwf_invalid_email' ),
+			'bad reply-to'         => array( array( 'reply_to' => 'not-an-email' ), 'rwf_invalid_email' ),
+			'bad admin email'      => array( array( 'admin_email' => 'admin@' ), 'rwf_invalid_email' ),
+			'reply-to injection'   => array( array( 'reply_to' => "editor@client.example.com\nBcc: evil@example.com" ), 'rwf_invalid_email' ),
 			'javascript url'       => array( array( 'page_url' => 'javascript:alert(1)' ), 'rwf_invalid_url' ),
 			'bad dedupe key'       => array( array( 'dedupe_key' => 'has spaces' ), 'rwf_invalid_dedupe_key' ),
 			'dedupe key too long'  => array( array( 'dedupe_key' => str_repeat( 'k', 192 ) ), 'rwf_invalid_dedupe_key' ),
@@ -160,9 +169,216 @@ class IntakeCreateItemTest extends TestCase {
 		$this->assertCount( 1, $hooks );
 	}
 
+	/**
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public function contact_support_categories() {
+		return array(
+			'backups'     => array( 'backups', 'Backups' ),
+			'security'    => array( 'security', 'Security' ),
+			'performance' => array( 'performance', 'Performance' ),
+			'bugs'        => array( 'bugs', 'Bugs' ),
+			'content'     => array( 'content', 'Content' ),
+			'site_down'   => array( 'site_down', 'Site down / urgent' ),
+			'other'       => array( 'other', 'Other' ),
+		);
+	}
+
+	/**
+	 * @dataProvider contact_support_categories
+	 * @param string $key   Category key from the portal payload.
+	 * @param string $label Expected label.
+	 */
+	public function test_contact_support_categories_stay_with_the_original_four( $key, $label ) {
+		$categories = RWF_CPT::get_support_categories();
+
+		$this->assertSame( 'Website change', $categories['website_change'] );
+		$this->assertSame( 'Report a problem', $categories['problem'] );
+		$this->assertSame( 'Improve my website', $categories['improvement'] );
+		$this->assertSame( 'Ask a question', $categories['question'] );
+		$this->assertSame( $label, $categories[ $key ] );
+
+		$result = RWF_Intake::create_item(
+			$this->args(
+				array(
+					'category'   => $key,
+					'dedupe_key' => 'portal:site:501:req:' . $key,
+					'priority'   => 'site_down' === $key ? 'high' : 'medium',
+					'title'      => 'Branding Marketing · ' . $label . ': Last night failed',
+				)
+			)
+		);
+
+		$this->assertTrue( $result['created'] );
+		$this->assertSame( $key, RWF_CPT::get_meta( $result['item_id'], 'support_category' ) );
+		if ( 'site_down' === $key ) {
+			$this->assertSame( 'high', RWF_CPT::get_meta( $result['item_id'], 'priority' ) );
+		}
+	}
+
+	public function test_contact_support_payload_is_stored_on_the_item() {
+		$result = RWF_Intake::create_item(
+			$this->args(
+				array(
+					'title'            => 'Branding Marketing · Bugs: Contact form spinner',
+					'category'         => 'bugs',
+					'priority'         => 'medium',
+					'site_name'        => "Branding\nMarketing",
+					'from_name'        => "Branding Marketing\r\nBcc: evil@example.com",
+					'reply_to'         => 'editor@client.example.com',
+					'admin_email'      => 'admin@client.example.com',
+					'maintenance_plan' => 'Standard Maintenance',
+					'dedupe_key'       => 'portal:site:501:req:bugs-meta',
+				)
+			)
+		);
+
+		$this->assertTrue( $result['created'] );
+		$id = $result['item_id'];
+		$this->assertSame( 'editor@client.example.com', $GLOBALS['rwf_test_post_meta'][ $id ]['_rwf_reply_to'] );
+		$this->assertSame( 'Branding Marketing Bcc: evil@example.com', RWF_CPT::get_meta( $id, 'from_name' ) );
+		$this->assertSame( 'admin@client.example.com', RWF_CPT::get_meta( $id, 'admin_email' ) );
+		$this->assertSame( 'Standard Maintenance', RWF_CPT::get_meta( $id, 'maintenance_plan' ) );
+		$this->assertSame( 'Branding Marketing', RWF_CPT::get_meta( $id, 'site_name' ) );
+		$this->assertArrayNotHasKey( '_rwf_support_type', $GLOBALS['rwf_test_post_meta'][ $id ] );
+	}
+
+	public function test_managed_site_group_shows_the_contact_fields() {
+		$fields = RWF_CPT::get_field_groups()['support']['fields'];
+
+		$this->assertSame( 'text', $fields['site_name']['type'] );
+		$this->assertSame( 'text', $fields['maintenance_plan']['type'] );
+		$this->assertSame( 'email', $fields['reply_to']['type'] );
+		$this->assertSame( 'email', $fields['admin_email']['type'] );
+		$this->assertSame( 'text', $fields['from_name']['type'] );
+		$this->assertArrayHasKey( 'support_category', $fields );
+	}
+
+	public function test_notification_uses_site_name_and_reactwoo_address() {
+		$GLOBALS['rwf_test_options']['admin_email']                   = 'flow@reactwoo.example';
+		$GLOBALS['rwf_test_options']['rwf_intake_notification_email'] = 'inbox@reactwoo.example';
+
+		$result = RWF_Intake::create_item(
+			$this->args(
+				array(
+					'notify'           => true,
+					'category'         => 'bugs',
+					'title'            => 'Branding Marketing · Bugs: Contact form spinner',
+					'site_name'        => 'Branding Marketing',
+					'from_name'        => 'Branding Marketing',
+					'reply_to'         => 'editor@client.example.com',
+					'admin_email'      => 'admin@client.example.com',
+					'maintenance_plan' => 'Standard Maintenance',
+					'site_url'         => 'https://client.example.com',
+					'dedupe_key'       => 'portal:site:501:req:mail-headers',
+				)
+			)
+		);
+
+		$this->assertTrue( $result['created'] );
+		$this->assertCount( 1, $GLOBALS['rwf_test_mail'] );
+		$mail = $GLOBALS['rwf_test_mail'][0];
+		$this->assertSame( 'inbox@reactwoo.example', $mail[0] );
+		$this->assertSame(
+			array(
+				'From: Branding Marketing <flow@reactwoo.example>',
+				'Reply-To: editor@client.example.com',
+			),
+			$mail[3]
+		);
+		$this->assertStringNotContainsString( 'client.example.com', $mail[3][0] );
+		$this->assertStringNotContainsString( 'admin@client.example.com', implode( "\n", $mail[3] ) );
+	}
+
+	public function test_notification_from_address_follows_the_existing_filter() {
+		$GLOBALS['rwf_test_options']['admin_email']                   = 'wrong@client.example.com';
+		$GLOBALS['rwf_test_options']['rwf_intake_notification_email'] = 'inbox@reactwoo.example';
+		$GLOBALS['rwf_test_filters']['rwf_email_own_address']         = function () {
+			return 'flow@reactwoo.example';
+		};
+
+		RWF_Intake::create_item(
+			$this->args(
+				array(
+					'notify'     => true,
+					'from_name'  => 'Branding Marketing',
+					'reply_to'   => 'editor@client.example.com',
+					'dedupe_key' => 'portal:site:501:req:mail-filter',
+				)
+			)
+		);
+
+		$this->assertSame( 'From: Branding Marketing <flow@reactwoo.example>', $GLOBALS['rwf_test_mail'][0][3][0] );
+		unset( $GLOBALS['rwf_test_filters']['rwf_email_own_address'] );
+	}
+
+	public function test_notification_without_contact_fields_keeps_the_old_call() {
+		$GLOBALS['rwf_test_options']['rwf_intake_notification_email'] = 'inbox@reactwoo.example';
+
+		RWF_Intake::create_item(
+			$this->args(
+				array(
+					'notify'     => true,
+					'dedupe_key' => 'portal:site:501:req:mail-plain',
+				)
+			)
+		);
+
+		$this->assertCount( 1, $GLOBALS['rwf_test_mail'] );
+		$this->assertSame( array(), $GLOBALS['rwf_test_mail'][0][3] );
+	}
+
+	public function test_notification_from_name_cannot_add_another_header() {
+		$GLOBALS['rwf_test_options']['admin_email']                   = 'flow@reactwoo.example';
+		$GLOBALS['rwf_test_options']['rwf_intake_notification_email'] = 'inbox@reactwoo.example';
+
+		RWF_Intake::create_item(
+			$this->args(
+				array(
+					'notify'     => true,
+					'from_name'  => "Branding Marketing\r\nBcc: evil@example.com",
+					'reply_to'   => 'editor@client.example.com',
+					'dedupe_key' => 'portal:site:501:req:mail-inject',
+				)
+			)
+		);
+
+		$headers = $GLOBALS['rwf_test_mail'][0][3];
+		$this->assertCount( 2, $headers );
+		$this->assertSame( 'From: "Branding Marketing Bcc: evil@example.com" <flow@reactwoo.example>', $headers[0] );
+		$this->assertStringNotContainsString( "\n", $headers[0] );
+		$this->assertSame( 'Reply-To: editor@client.example.com', $headers[1] );
+	}
+
+	public function test_notification_reply_to_without_from_name_sets_only_reply_to() {
+		$GLOBALS['rwf_test_options']['admin_email']                   = 'flow@reactwoo.example';
+		$GLOBALS['rwf_test_options']['rwf_intake_notification_email'] = 'inbox@reactwoo.example';
+
+		RWF_Intake::create_item(
+			$this->args(
+				array(
+					'notify'     => true,
+					'reply_to'   => 'editor@client.example.com',
+					'dedupe_key' => 'portal:site:501:req:mail-reply-only',
+				)
+			)
+		);
+
+		$this->assertSame( array( 'Reply-To: editor@client.example.com' ), $GLOBALS['rwf_test_mail'][0][3] );
+	}
+
 	public function test_support_statuses_flow() {
 		$this->assertArrayHasKey( 'in_progress', RWF_CPT::get_available_status_transitions( 'needs_triage' ) );
 		$this->assertArrayHasKey( 'resolved', RWF_CPT::get_available_status_transitions( 'in_progress' ) );
 		$this->assertSame( array( 'closed', 'needs_triage' ), array_keys( RWF_CPT::get_available_status_transitions( 'resolved' ) ) );
+	}
+}
+
+if ( ! class_exists( 'RWF_Admin' ) ) {
+	/**
+	 * Page constant the intake notification uses for its admin link.
+	 */
+	class RWF_Admin {
+		const PAGE_ITEM = 'rwf-item';
 	}
 }
