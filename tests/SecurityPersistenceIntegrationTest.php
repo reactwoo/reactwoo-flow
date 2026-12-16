@@ -56,7 +56,7 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 			'checkpoint' => array(
 				'state' => $state,
 				'lastObservedAt' => $observed,
-				'validUntil' => 6000,
+				'validUntil' => 60000,
 				'reviewRequired' => 'review' === $decision,
 			),
 		);
@@ -142,5 +142,125 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 		$this->pdo->rollBack();
 		$this->pdo->exec( 'ALTER TABLE ' . $this->table( 'history' ) . ' ENGINE=MyISAM' );
 		$this->assertNull( RWF_Security_Persistence::open( $this->pdo, $this->prefix ) );
+	}
+
+	private function claim( $now = 5000, $lease = 1000, $portal = 'portal-a', $site = 42 ) {
+		return $this->store->claim_delivery( $portal, $site, 'finding-1', $now, $lease );
+	}
+
+	private function begin( $claim, $now = 5001, $portal = 'portal-a', $site = 42 ) {
+		return $this->store->begin_delivery( $portal, $site, 'finding-1', $claim['id'], $claim['token'], $now );
+	}
+
+	private function finish( $claim, $now = 5002, $outcome = 'completed', $item = 123 ) {
+		return $this->store->finish_delivery( 'portal-a', 42, 'finding-1', $claim['id'], $claim['token'], $now, $outcome, $item );
+	}
+
+	public function test_delivery_claim_fencing_scope_and_atomic_link(): void {
+		$this->assertSame( 'accepted', $this->accept() );
+		$this->assertSame( 'not_found', $this->claim( 5000, 1000, 'portal-b' )['result'] );
+		$this->assertSame( 'not_found', $this->claim( 5000, 1000, 'portal-a', 43 )['result'] );
+		$claim = $this->claim();
+		$this->assertSame( 'claimed', $claim['result'] );
+		$this->assertSame( 'ensure_item', $claim['action'] );
+		$this->assertMatchesRegularExpression( '/^[a-f0-9]{64}$/', $claim['token'] );
+		$other = RWF_Security_Persistence::open( $this->connect(), $this->prefix );
+		$this->assertSame( 'busy', $other->claim_delivery( 'portal-a', 42, 'finding-1', 5001, 1000 )['result'] );
+		$this->assertSame( 'not_owner', $this->finish( $claim )['result'] );
+		$this->assertSame( 'not_found', $this->begin( $claim, 5001, 'portal-b' )['result'] );
+		$wrong = $claim;
+		$wrong['token'] = str_repeat( 'a', 64 ) === $claim['token'] ? str_repeat( 'b', 64 ) : str_repeat( 'a', 64 );
+		$this->assertSame( 'not_owner', $this->begin( $wrong )['result'] );
+		$this->assertSame( 'executing', $this->begin( $claim )['result'] );
+		$this->assertSame( 'not_owner', $this->begin( $claim )['result'] );
+		$this->assertSame( 'completed', $this->finish( $claim )['result'] );
+		$this->assertSame( '123', (string) $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertNull( $this->rows( 'outbox' )[0]['lease_token'] );
+		$this->assertSame( 'not_owner', $this->finish( $claim )['result'] );
+		$this->assertSame( 'empty', $this->claim()['result'] );
+	}
+
+	public function test_pre_execution_crash_can_reclaim_but_old_token_is_fenced(): void {
+		$this->assertSame( 'accepted', $this->accept() );
+		$first = $this->claim();
+		$this->assertSame( 'expired', $this->begin( $first, 6000 )['result'] );
+		$second = $this->claim( 6000 );
+		$this->assertSame( 'claimed', $second['result'] );
+		$this->assertNotSame( $first['token'], $second['token'] );
+		$this->assertSame( 'not_owner', $this->begin( $first, 6001 )['result'] );
+		$this->assertSame( 'executing', $this->begin( $second, 6001 )['result'] );
+		$this->assertSame( 'completed', $this->finish( $second, 6002 )['result'] );
+		$this->assertSame( '2', (string) $this->rows( 'outbox' )[0]['attempts'] );
+	}
+
+	public function test_crash_after_execution_fence_is_quarantined_not_retried(): void {
+		$this->assertSame( 'accepted', $this->accept() );
+		$claim = $this->claim();
+		$this->assertSame( 'executing', $this->begin( $claim )['result'] );
+		$this->assertSame( 'reconcile', $this->claim( 6000 )['result'] );
+		$this->assertSame( 'not_owner', $this->finish( $claim, 6001 )['result'] );
+		$this->assertSame( 'accepted', $this->accept( 2000, 1000, 'resolve', 'resolved' ) );
+		$this->assertSame( 'reconcile', $this->claim( 6002 )['result'] );
+		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertCount( 2, $this->rows( 'outbox' ) );
+	}
+
+	public function test_supersession_and_expiry_block_execution(): void {
+		$this->assertSame( 'accepted', $this->accept() );
+		$claim = $this->claim();
+		$this->assertSame( 'accepted', $this->accept( 2000, 1000, 'review' ) );
+		$this->assertSame( 'reconcile', $this->begin( $claim )['result'] );
+		$this->assertSame( 'reconcile', $this->claim()['result'] );
+		$this->assertSame( 'accepted', $this->accept( 1000, null, 'open', 'open', 'portal-b' ) );
+		$this->assertSame( 'reconcile', $this->claim( 60000, 1000, 'portal-b' )['result'] );
+	}
+
+	public function test_superseded_execution_and_missing_item_acknowledgement_are_quarantined(): void {
+		$this->assertSame( 'accepted', $this->accept() );
+		$claim = $this->claim();
+		$this->assertSame( 'executing', $this->begin( $claim )['result'] );
+		$this->assertSame( 'accepted', $this->accept( 2000, 1000, 'resolve', 'resolved' ) );
+		$this->assertSame( 'reconcile', $this->finish( $claim )['result'] );
+		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertSame( 'accepted', $this->accept( 1000, null, 'open', 'open', 'portal-b' ) );
+		$other = $this->claim( 5000, 1000, 'portal-b' );
+		$this->assertSame( 'executing', $this->begin( $other, 5001, 'portal-b' )['result'] );
+		$this->assertSame( 'reconcile', $this->store->finish_delivery( 'portal-b', 42, 'finding-1', $other['id'], $other['token'], 5002, 'completed' )['result'] );
+	}
+
+	public function test_retry_limit_and_ambiguous_outcome(): void {
+		$this->assertSame( 'accepted', $this->accept() );
+		foreach ( array( 5000, 6000, 7000 ) as $now ) {
+			$this->assertSame( 'claimed', $this->claim( $now )['result'] );
+		}
+		$this->assertSame( 'reconcile', $this->claim( 8000 )['result'] );
+		$this->assertSame( 'accepted', $this->accept( 1000, null, 'review', 'open', 'portal-b' ) );
+		$claim = $this->claim( 5000, 1000, 'portal-b' );
+		$this->assertSame( 'executing', $this->begin( $claim, 5001, 'portal-b' )['result'] );
+		$this->assertSame( 'reconcile', $this->store->finish_delivery( 'portal-b', 42, 'finding-1', $claim['id'], $claim['token'], 5002, 'uncertain' )['result'] );
+	}
+
+	public function test_delivery_ack_rollback_does_not_link_item(): void {
+		$this->assertSame( 'accepted', $this->accept() );
+		$claim = $this->claim();
+		$this->assertSame( 'executing', $this->begin( $claim )['result'] );
+		$trigger = $this->prefix . 'fail_ack';
+		$this->pdo->exec( 'CREATE TRIGGER ' . $trigger . ' BEFORE UPDATE ON ' . $this->table( 'outbox' ) . " FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test rollback'" );
+		$this->assertSame( 'storage_error', $this->finish( $claim )['result'] );
+		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertSame( 'executing', $this->rows( 'outbox' )[0]['delivery_state'] );
+		$this->pdo->exec( 'DROP TRIGGER ' . $trigger );
+		$this->store = RWF_Security_Persistence::open( $this->connect(), $this->prefix );
+		$this->assertSame( 'reconcile', $this->claim( 6000 )['result'] );
+	}
+
+	public function test_verification_can_only_acknowledge_evidence_not_close_work(): void {
+		$this->assertSame( 'accepted', $this->accept( 1000, null, 'resolve', 'resolved' ) );
+		$claim = $this->claim();
+		$this->assertSame( 'record_verification', $claim['action'] );
+		$this->assertNull( $claim['target_status'] );
+		$this->assertSame( 'executing', $this->begin( $claim )['result'] );
+		$this->assertSame( 'completed', $this->finish( $claim, 5002, 'completed', null )['result'] );
+		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
 	}
 }

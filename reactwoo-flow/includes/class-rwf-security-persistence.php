@@ -174,4 +174,187 @@ final class RWF_Security_Persistence {
 			return 'storage_error';
 		}
 	}
+
+	/**
+	 * Claim the oldest unfinished action for one authenticated finding.
+	 * No WordPress work may occur until begin_delivery returns executing.
+	 * An expired pre-execution claim can be retried; an expired execution
+	 * cannot be retried without explicit reconciliation.
+	 */
+	public function claim_delivery( $portal_id, $site_id, $finding_id, $now, $lease_ms = 60000 ) {
+		if ( ! is_int( $lease_ms ) || $lease_ms < 1000 || $lease_ms > 300000 ) {
+			return array( 'result' => 'invalid' );
+		}
+		return $this->delivery_transaction( $portal_id, $site_id, $finding_id, $now, function ( $checkpoint, $key, $now ) use ( $lease_ms ) {
+			$o = $this->table( 'outbox' );
+			$row = $this->execute( "SELECT * FROM {$o} WHERE finding_key=? AND delivery_state<>'completed' ORDER BY revision,id LIMIT 1 FOR UPDATE", array( $key ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! $row ) {
+				return array( 'result' => 'empty' );
+			}
+			$state = $row['delivery_state'];
+			if ( 'reconcile' === $state ) {
+				return array( 'result' => 'reconcile' );
+			}
+			if ( in_array( $state, array( 'claimed', 'executing' ), true ) && (int) $row['lease_until_ms'] > $now ) {
+				return array( 'result' => 'busy' );
+			}
+			if ( (int) $row['id'] > 9007199254740991 || 'executing' === $state || ! in_array( $state, array( 'pending', 'claimed' ), true ) ||
+				! $this->delivery_current( $checkpoint, $row, $now ) || (int) $row['attempts'] >= 3 ) {
+				return $this->mark_reconcile( $row['id'] );
+			}
+			if ( (int) $row['available_at_ms'] > $now ) {
+				return array( 'result' => 'not_ready' );
+			}
+			$token = bin2hex( random_bytes( 32 ) );
+			$until = $now + $lease_ms;
+			$this->execute( "UPDATE {$o} SET delivery_state='claimed',attempts=attempts+1,lease_until_ms=?,lease_token=? WHERE id=?", array( $until, $token, $row['id'] ) );
+			return array( 'result' => 'claimed', 'id' => (string) $row['id'], 'token' => $token, 'lease_until_ms' => $until, 'action' => $row['action'], 'target_status' => $row['target_status'], 'item_id' => $checkpoint['item_id'] );
+		} );
+	}
+
+	/**
+	 * Fence execution immediately before calling an ownership-verified
+	 * side-effect adapter. This is not an exactly-once WordPress guarantee.
+	 * A newer observation can still arrive after this transaction commits.
+	 */
+	public function begin_delivery( $portal_id, $site_id, $finding_id, $id, $token, $now ) {
+		return $this->with_delivery_owner( $portal_id, $site_id, $finding_id, $id, $token, $now, 'claimed', function ( $checkpoint, $row, $now ) {
+			if ( (int) $row['lease_until_ms'] <= $now ) {
+				return array( 'result' => 'expired' );
+			}
+			if ( ! $this->delivery_current( $checkpoint, $row, $now ) ) {
+				return $this->mark_reconcile( $row['id'] );
+			}
+			$o = $this->table( 'outbox' );
+			$this->execute( "UPDATE {$o} SET delivery_state='executing' WHERE id=?", array( $row['id'] ) );
+			return array( 'result' => 'executing', 'action' => $row['action'], 'target_status' => $row['target_status'], 'item_id' => $checkpoint['item_id'] );
+		} );
+	}
+
+	/**
+	 * Acknowledge a verified effect, or quarantine an uncertain outcome.
+	 * For ensure_item, a trusted adapter must verify the item belongs to
+	 * this canonical portal/site/finding and pass its ID; no post creation,
+	 * mutation, authorization check or notification is performed here.
+	 * Never pass request parameters to this internal method.
+	 */
+	public function finish_delivery( $portal_id, $site_id, $finding_id, $id, $token, $now, $outcome, $verified_item_id = null ) {
+		if ( ! in_array( $outcome, array( 'completed', 'uncertain' ), true ) ||
+			( null !== $verified_item_id && ( ! is_int( $verified_item_id ) || $verified_item_id <= 0 ) ) ) {
+			return array( 'result' => 'invalid' );
+		}
+		return $this->with_delivery_owner( $portal_id, $site_id, $finding_id, $id, $token, $now, 'executing', function ( $checkpoint, $row, $now ) use ( $outcome, $verified_item_id ) {
+			if ( 'uncertain' === $outcome || (int) $row['lease_until_ms'] <= $now || ! $this->delivery_current( $checkpoint, $row, $now ) ) {
+				return $this->mark_reconcile( $row['id'] );
+			}
+			if ( 'ensure_item' === $row['action'] ) {
+				if ( null === $verified_item_id || ( null !== $checkpoint['item_id'] && (string) $checkpoint['item_id'] !== (string) $verified_item_id ) ) {
+					return $this->mark_reconcile( $row['id'] );
+				}
+				$c = $this->table( 'checkpoint' );
+				$this->execute( "UPDATE {$c} SET item_id=? WHERE finding_key=?", array( $verified_item_id, $row['finding_key'] ) );
+			} elseif ( null !== $verified_item_id ) {
+				return $this->mark_reconcile( $row['id'] );
+			}
+			$o = $this->table( 'outbox' );
+			$this->execute( "UPDATE {$o} SET delivery_state='completed',lease_token=NULL,lease_until_ms=NULL WHERE id=?", array( $row['id'] ) );
+			return array( 'result' => 'completed' );
+		} );
+	}
+
+	private function mark_reconcile( $id ) {
+		$o = $this->table( 'outbox' );
+		$this->execute( "UPDATE {$o} SET delivery_state='reconcile',lease_token=NULL,lease_until_ms=NULL WHERE id=?", array( $id ) );
+		return array( 'result' => 'reconcile' );
+	}
+
+	private function delivery_current( $checkpoint, $row, $now ) {
+		if ( (string) $row['revision'] !== (string) $checkpoint['revision'] ||
+			null === $checkpoint['observed_at_ms'] || (int) $checkpoint['observed_at_ms'] > $now ||
+			null === $checkpoint['valid_until_ms'] || (int) $checkpoint['valid_until_ms'] <= $now ) {
+			return false;
+		}
+		$action = $row['action'];
+		$target = $row['target_status'];
+		if ( 'record_review' === $action ) {
+			return 1 === (int) $checkpoint['review_required'] && null === $target;
+		}
+		if ( 0 !== (int) $checkpoint['review_required'] ) {
+			return false;
+		}
+		if ( 'record_verification' === $action ) {
+			return 'resolved' === $checkpoint['finding_state'] && null === $target;
+		}
+		if ( 'open' !== $checkpoint['finding_state'] ) {
+			return false;
+		}
+		if ( 'ensure_item' === $action ) {
+			return null === $target;
+		}
+		if ( null === $checkpoint['item_id'] ) {
+			return false;
+		}
+		if ( 'request_triage' === $action ) {
+			return 'needs_triage' === $target;
+		}
+		return in_array( $action, array( 'record_recurrence', 'manual_triage' ), true ) && null === $target;
+	}
+
+	private function with_delivery_owner( $portal_id, $site_id, $finding_id, $id, $token, $now, $state, $operation ) {
+		if ( ! is_string( $id ) || ! preg_match( '/\A[1-9][0-9]{0,15}\z/', $id ) || (int) $id > 9007199254740991 ||
+			! is_string( $token ) || ! preg_match( '/\A[a-f0-9]{64}\z/', $token ) ) {
+			return array( 'result' => 'invalid' );
+		}
+		return $this->delivery_transaction( $portal_id, $site_id, $finding_id, $now, function ( $checkpoint, $key, $now ) use ( $id, $token, $state, $operation ) {
+			$o = $this->table( 'outbox' );
+			$row = $this->execute( "SELECT * FROM {$o} WHERE finding_key=? AND id=? FOR UPDATE", array( $key, $id ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! $row || $state !== $row['delivery_state'] || ! is_string( $row['lease_token'] ) || ! hash_equals( $row['lease_token'], $token ) ) {
+				return array( 'result' => 'not_owner' );
+			}
+			return $operation( $checkpoint, $row, $now );
+		} );
+	}
+
+	/**
+	 * All ingestion and delivery operations lock the checkpoint first and
+	 * then its outbox row, so decisions are serialized per finding.
+	 */
+	private function delivery_transaction( $portal_id, $site_id, $finding_id, $now, $operation ) {
+		$key = RWF_Security_Finding::dedupe_key( $portal_id, $site_id, $finding_id );
+		if ( null === $key || ! is_int( $now ) || $now < 0 || $now > 9007199254440991 ) {
+			return array( 'result' => 'invalid' );
+		}
+		if ( ! $this->usable ) {
+			return array( 'result' => 'storage_unavailable' );
+		}
+		$started = false;
+		try {
+			if ( $this->db->inTransaction() || ! $this->db->beginTransaction() ) {
+				return array( 'result' => 'storage_unavailable' );
+			}
+			$started = true;
+			$c = $this->table( 'checkpoint' );
+			$row = $this->execute( "SELECT * FROM {$c} WHERE finding_key=? FOR UPDATE", array( $key ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! $row || $row['portal_id'] !== $portal_id || (string) $row['site_id'] !== (string) $site_id ) {
+				return $this->abort( array( 'result' => 'not_found' ) );
+			}
+			$result = $operation( $row, $key, $now );
+			if ( ! $this->db->commit() ) {
+				throw new RuntimeException( 'security delivery commit failed' );
+			}
+			return $result;
+		} catch ( Throwable $e ) {
+			$this->usable = false;
+			try {
+				if ( $started && $this->db->inTransaction() ) {
+					$this->db->rollBack();
+				}
+			} catch ( Throwable $ignored ) {
+				// Never expose connection details.
+			}
+			// Commit acknowledgement may have been lost. Never execute a side
+			// effect on this result; reopen and reconcile storage first.
+			return array( 'result' => 'storage_error' );
+		}
+	}
 }
