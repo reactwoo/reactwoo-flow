@@ -324,8 +324,13 @@ class RWF_Intake {
 	 *     @type int    $subscription_id  Optional.
 	 *     @type int    $managed_site_id  Optional.
 	 *     @type string $site_url         Optional http(s) URL.
+	 *     @type string $site_name        Optional customer site name.
 	 *     @type string $page_url         Optional http(s) URL.
 	 *     @type string $reporter         Optional display name.
+	 *     @type string $reply_to         Optional. Reply-To on the intake notification. Must be an email.
+	 *     @type string $from_name        Optional display name for that notification. The mailbox stays ReactWoo's.
+	 *     @type string $admin_email      Optional customer-site admin email. Must be an email. Not used as From.
+	 *     @type string $maintenance_plan Optional plan name supplied by the portal.
 	 *     @type string $dedupe_key       Optional, up to 191 characters of [A-Za-z0-9:._-].
 	 *     @type array  $environment      Optional, keys from PASSTHROUGH_FIELDS.
 	 *     @type bool   $notify           Send the intake notification email. Default true.
@@ -384,6 +389,9 @@ class RWF_Intake {
 			RWF_CPT::update_meta( $post_id, $field, $clean[ $field ] );
 		}
 		RWF_CPT::update_meta( $post_id, 'support_category', $clean['category'] );
+		foreach ( array( 'reply_to', 'from_name', 'admin_email', 'maintenance_plan', 'site_name' ) as $field ) {
+			RWF_CPT::update_meta( $post_id, $field, $clean[ $field ] );
+		}
 		foreach ( array( 'customer_user_id', 'subscription_id', 'managed_site_id' ) as $field ) {
 			RWF_CPT::update_meta( $post_id, $field, $clean[ $field ] ? (string) $clean[ $field ] : '' );
 		}
@@ -463,6 +471,14 @@ class RWF_Intake {
 		if ( '' !== $email && ! is_email( $email ) ) {
 			return new WP_Error( 'rwf_invalid_email', __( 'The customer email is not valid.', 'reactwoo-flow' ) );
 		}
+		$reply_to = self::optional_email( $text( 'reply_to' ), __( 'The reply-to address is not valid.', 'reactwoo-flow' ) );
+		if ( is_wp_error( $reply_to ) ) {
+			return $reply_to;
+		}
+		$admin_email = self::optional_email( $text( 'admin_email' ), __( 'The site admin email is not valid.', 'reactwoo-flow' ) );
+		if ( is_wp_error( $admin_email ) ) {
+			return $admin_email;
+		}
 		if ( '' !== $dedupe && ( strlen( $dedupe ) > 191 || ! preg_match( '/^[A-Za-z0-9:._-]+$/', $dedupe ) ) ) {
 			return new WP_Error( 'rwf_invalid_dedupe_key', __( 'The dedupe key is not valid.', 'reactwoo-flow' ) );
 		}
@@ -500,6 +516,11 @@ class RWF_Intake {
 			'site_url'         => $urls['site_url'],
 			'page_url'         => $urls['page_url'],
 			'reporter'         => substr( sanitize_text_field( $text( 'reporter' ) ), 0, 200 ),
+			'reply_to'         => $reply_to,
+			'from_name'        => self::plain_text( $text( 'from_name' ), 200 ),
+			'admin_email'      => $admin_email,
+			'maintenance_plan' => self::plain_text( $text( 'maintenance_plan' ), 200 ),
+			'site_name'        => self::plain_text( $text( 'site_name' ), 200 ),
 			'dedupe_key'       => $dedupe,
 			'environment'      => $environment,
 			'notify'           => ! isset( $args['notify'] ) || (bool) $args['notify'],
@@ -559,7 +580,115 @@ class RWF_Intake {
 			admin_url( 'admin.php?page=' . RWF_Admin::PAGE_ITEM . '&id=' . $post_id )
 		);
 
-		wp_mail( $email, $subject, $body );
+		$headers = self::notification_headers( $post_id );
+		if ( $headers ) {
+			wp_mail( $email, $subject, $body, $headers );
+		} else {
+			wp_mail( $email, $subject, $body );
+		}
+	}
+
+	/**
+	 * Mail headers for an intake notification.
+	 *
+	 * From is the item's from_name (the customer site name) plus ReactWoo's
+	 * own mailbox. Reply-To is the stored reply_to when that address is valid.
+	 * The customer's site URL, reply_to and admin email are never the envelope
+	 * sender. With neither field set, the caller keeps the previous wp_mail()
+	 * call with no headers.
+	 *
+	 * @param int $post_id Item post ID.
+	 * @return string[]
+	 */
+	private static function notification_headers( $post_id ) {
+		$headers    = array();
+		$from_name  = trim( str_replace( array( "\r", "\n", '<', '>' ), '', RWF_CPT::get_meta( $post_id, 'from_name' ) ) );
+		$from_email = self::notification_from_address();
+
+		if ( '' !== $from_name && '' !== $from_email ) {
+			$headers[] = self::format_from_header( $from_name, $from_email );
+		}
+
+		$reply_to = RWF_CPT::get_meta( $post_id, 'reply_to' );
+		if ( '' !== $reply_to && is_email( $reply_to ) && false === strpos( $reply_to, "\n" ) && false === strpos( $reply_to, "\r" ) ) {
+			$headers[] = 'Reply-To: ' . $reply_to;
+		}
+
+		return $headers;
+	}
+
+	/**
+	 * ReactWoo mailbox for the notification From header.
+	 *
+	 * This is the address Flow already sends from: the WordPress admin email
+	 * on this site, or whatever rwf_email_own_address returns. It is not built
+	 * from the customer site.
+	 *
+	 * @return string
+	 */
+	private static function notification_from_address() {
+		$configured = (string) apply_filters( 'rwf_email_own_address', (string) get_option( 'admin_email', '' ) );
+		$address    = sanitize_email( $configured );
+
+		if ( '' === $address || ! is_email( $address ) ) {
+			return '';
+		}
+
+		return $address;
+	}
+
+	/**
+	 * From header. The display name is quoted when it contains characters
+	 * that would split the header.
+	 *
+	 * @param string $name  Display name, already stripped of line breaks.
+	 * @param string $email ReactWoo mailbox.
+	 * @return string
+	 */
+	private static function format_from_header( $name, $email ) {
+		if ( preg_match( '/["\\\\,;:]/', $name ) ) {
+			$name = '"' . str_replace( array( '\\', '"' ), array( '\\\\', '\\"' ), $name ) . '"';
+		}
+
+		return 'From: ' . $name . ' <' . $email . '>';
+	}
+
+	/**
+	 * Optional email argument. Blank is allowed. Anything else must already be an email.
+	 *
+	 * @param string $raw     Raw argument.
+	 * @param string $message Error message when it is not an email.
+	 * @return string|WP_Error
+	 */
+	private static function optional_email( $raw, $message ) {
+		$raw = trim( (string) $raw );
+		if ( '' === $raw ) {
+			return '';
+		}
+
+		$email = sanitize_email( $raw );
+		if ( ! is_email( $raw ) || '' === $email || ! is_email( $email ) ) {
+			return new WP_Error( 'rwf_invalid_email', $message );
+		}
+
+		return $email;
+	}
+
+	/**
+	 * Single-line text, capped, with line breaks collapsed.
+	 *
+	 * @param string $raw   Raw argument.
+	 * @param int    $limit Maximum length.
+	 * @return string
+	 */
+	private static function plain_text( $raw, $limit ) {
+		$value = sanitize_text_field( (string) $raw );
+		$value = trim( (string) preg_replace( '/[\r\n\t ]+/', ' ', $value ) );
+		if ( strlen( $value ) > $limit ) {
+			$value = substr( $value, 0, $limit );
+		}
+
+		return $value;
 	}
 
 	/**

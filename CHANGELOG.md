@@ -12,6 +12,21 @@
 
 ---
 
+## v0.8.3
+
+Contact Support intake (RG-94), matching the portal payload in reactwoo-mainwp PR #69.
+
+### Added
+
+- Support categories Backups, Security, Performance, Bugs, Content, Site down / urgent and Other. The original four (Website change, Report a problem, Improve my website, Ask a question) are unchanged.
+- `RWF_Intake::create_item()` stores `reply_to`, `from_name`, `admin_email`, `maintenance_plan` and `site_name`. Reply-to and the site admin email must be email addresses. The fields appear on the Managed Site Support section of the item screen.
+
+### Changed
+
+- The intake notification sets mail headers when those fields are present. From is the site name and ReactWoo's own address (`admin_email`, or the `rwf_email_own_address` filter). Reply-To is `reply_to` when it is valid. The customer site is not used as the From mailbox. Items without these fields are mailed as before, with no extra headers.
+
+---
+
 ## v0.8.2
 
 ### Added

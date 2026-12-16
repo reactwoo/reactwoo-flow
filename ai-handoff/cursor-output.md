@@ -6,42 +6,40 @@ done
 
 ## Summary
 
-Settings now has a global GitHub webhook secret. Signature checks use that secret first, then the matching per-product secret. A blank save keeps the saved secret. Clearing it is a separate tick box. The saved value is not printed in the settings HTML. The plugin has no encryption helper, so the secret is stored as a WordPress option and only shown as set or not set.
+Contact Support intake (RG-94) now matches the portal payload from reactwoo-mainwp PR #69. The seven support types are accepted alongside the original four categories. `create_item()` stores reply-to, from name, site admin email, maintenance plan and site name, and the item screen shows them. The intake notification From name is the site name and the mailbox is ReactWoo's own address (`admin_email`, or `rwf_email_own_address`). Reply-To is set only when `reply_to` is a valid email. Items without those fields are mailed as before.
 
 ## Files changed
 
 | File | Reason |
 |------|--------|
-| `reactwoo-flow/includes/class-rwf-settings.php` | Register `rwf_github_global_webhook_secret`. Blank saves keep it. The clear checkbox removes it. |
-| `reactwoo-flow/admin/views/settings.php` | Masked password field, set/not set text, and an explicit clear control. The saved secret is not written into the HTML. |
-| `reactwoo-flow/includes/integrations/class-rwf-integration-github.php` | Verify with the global secret first, then the per-row secret, using `hash_equals`. A global secret is enough for the enabled webhook to run without a map row. |
-| `tests/GitHubGlobalWebhookSecretTest.php` | Global secret, per-row fallback, wrong signature, blank save, and settings output. |
-| `CHANGELOG.md` | Unreleased note only. Version was not bumped. |
+| `reactwoo-flow/includes/class-rwf-cpt.php` | Add the seven categories and the Managed Site Support fields. |
+| `reactwoo-flow/includes/class-rwf-intake.php` | Validate and store the new fields. Set notification headers. |
+| `tests/IntakeCreateItemTest.php` | Categories, stored meta, invalid emails, and mail headers. |
+| `tests/bootstrap.php` | Stubs for `sanitize_email` and `admin_url`. |
+| `reactwoo-flow/reactwoo-flow.php` | Version 0.8.3. |
+| `reactwoo-flow/readme.txt` | Stable tag and changelog. |
+| `CHANGELOG.md` | v0.8.3 notes. |
+| `PLAN.md` | RG-94 row. |
 
 ## What was not changed
 
-- Plugin version (`RWF_VERSION`, plugin header, `readme.txt` Stable tag). No tag and no release.
-- Pull request #2 (`feature/support-phase-0`).
-- `rwf_github_webhook_enabled` still has to be `yes` before a verified webhook is processed.
-- GitHub token storage and the product map rebuild.
-- Legacy option `rwf_github_webhook_secret`, which is still only used for map migration.
+- No tag, release, or deploy.
+- Security settings, including the GitHub webhook secret.
+- `support_type` is still not a stored field. The portal sends it, and it matches `category` once Flow accepts the new types.
+- Priority is still whatever the caller sends. The portal sends `high` for Site down / urgent.
+- The subject is still the title the portal sends. Flow does not rebuild it.
 
 ## Commands run
 
 ```bash
-php -l reactwoo-flow/includes/class-rwf-settings.php
-php -l reactwoo-flow/includes/integrations/class-rwf-integration-github.php
-php -l reactwoo-flow/admin/views/settings.php
-php -l tests/GitHubGlobalWebhookSecretTest.php
-composer test
+php /tmp/composer install --no-interaction --prefer-dist
+php vendor/bin/phpunit -c phpunit.xml.dist
 ```
 
 ## Build / test result
 
-pass. PHPUnit 9.6.39: OK (97 tests, 405 assertions).
+OK (114 tests, 496 assertions).
 
 ## Remaining errors
 
-```
-(none)
-```
+None.
