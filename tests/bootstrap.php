@@ -188,7 +188,14 @@ $GLOBALS['rwf_test_posts'] = array();
 
 if ( ! function_exists( 'get_post' ) ) {
 	function get_post( $post_id ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
-		return isset( $GLOBALS['rwf_test_posts'][ $post_id ] ) ? $GLOBALS['rwf_test_posts'][ $post_id ] : null;
+		$post = $GLOBALS['rwf_test_posts'][ $post_id ] ?? null;
+		return is_array( $post ) ? (object) array_merge( array( 'ID' => (int) $post_id ), $post ) : $post;
+	}
+}
+
+if ( ! function_exists( 'get_post_stati' ) ) {
+	function get_post_stati() {
+		return array( 'publish', 'draft', 'pending', 'private', 'future', 'trash', 'auto-draft', 'inherit' );
 	}
 }
 

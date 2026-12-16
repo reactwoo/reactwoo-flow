@@ -1,6 +1,7 @@
 <?php
 use PHPUnit\Framework\TestCase;
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-persistence.php';
+require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-flow-intake.php';
 
 /**
  * Integration tests against a disposable CI MySQL database only.
@@ -402,5 +403,86 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 	public function test_old_draft_schema_is_not_accepted_for_reconciliation(): void {
 		$this->pdo->exec( 'ALTER TABLE ' . $this->table( 'outbox' ) . ' DROP COLUMN hold_reason' );
 		$this->assertNull( RWF_Security_Persistence::open( $this->pdo, $this->prefix ) );
+	}
+
+	private function control_scope() {
+		$GLOBALS['rwf_test_post_meta'] = array();
+		$GLOBALS['rwf_test_posts'] = array();
+		$GLOBALS['rwf_test_options'] = array();
+		$GLOBALS['rwf_test_insert_fail'] = false;
+		$GLOBALS['rwf_test_mail'] = array();
+		$GLOBALS['rwf_test_actions'] = array();
+		$GLOBALS['rwf_test_filters'] = array();
+		return array( 'portal_id' => 'portal-a', 'site_id' => 42, 'customer_user_id' => 9, 'subscription_id' => 17 );
+	}
+	private function control_claim( $finding = 'wp.debug_display_policy' ) {
+		$this->assertSame( 'accepted', $this->store->accept( 'portal-a', 42, $finding, $this->projection( 1000 ), 'control-1', null, null, 5000 ) );
+		$claim = $this->store->claim_delivery( 'portal-a', 42, $finding, 5000, 1000 );
+		$this->assertSame( 'claimed', $claim['result'] );
+		return $claim;
+	}
+	public function test_control_adapter_uses_existing_intake_and_acks_once(): void {
+		$scope = $this->control_scope();
+		$finding = 'wp.debug_display_policy';
+		$claim = $this->control_claim();
+		$clock = static function () { return 5001; };
+		$this->assertSame( 'completed', RWF_Security_Flow_Intake::ensure_control( $this->store, $scope, $finding, $claim, $clock )['result'] );
+		$this->assertCount( 1, $GLOBALS['rwf_test_posts'] );
+		$this->assertCount( 0, $GLOBALS['rwf_test_mail'] );
+		$item = (int) $this->rows( 'checkpoint' )[0]['item_id'];
+		$this->assertSame( 'needs_triage', RWF_CPT::get_meta( $item, 'status' ) );
+		$this->assertSame( 'low', RWF_CPT::get_meta( $item, 'priority' ) );
+		$this->assertSame( '42', RWF_CPT::get_meta( $item, 'managed_site_id' ) );
+		$this->assertSame( '9', RWF_CPT::get_meta( $item, 'customer_user_id' ) );
+		$this->assertSame( 'completed', $this->rows( 'outbox' )[0]['delivery_state'] );
+		$this->assertSame( 'not_owner', RWF_Security_Flow_Intake::ensure_control( $this->store, $scope, $finding, $claim, $clock )['result'] );
+		$this->assertCount( 1, $GLOBALS['rwf_test_posts'] );
+	}
+
+	public function test_control_adapter_adopts_exact_existing_item_and_rejects_terminal_item(): void {
+		$scope = $this->control_scope();
+		$finding = 'wp.debug_display_policy';
+		$item = RWF_Intake::create_item( RWF_Security_Flow_Intake::control_args( $scope, $finding ) )['item_id'];
+		$claim = $this->control_claim();
+		$clock = static function () { return 5001; };
+		$this->assertSame( 'completed', RWF_Security_Flow_Intake::ensure_control( $this->store, $scope, $finding, $claim, $clock )['result'] );
+		$this->assertSame( (string) $item, (string) $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertCount( 1, $GLOBALS['rwf_test_posts'] );
+		$second = 'wp.file_edit_policy';
+		$closed = RWF_Intake::create_item( RWF_Security_Flow_Intake::control_args( $scope, $second ) )['item_id'];
+		RWF_CPT::update_meta( $closed, 'status', 'closed' );
+		$claim = $this->control_claim( $second );
+		$this->assertSame( 'reconcile', RWF_Security_Flow_Intake::ensure_control( $this->store, $scope, $second, $claim, $clock )['result'] );
+		$this->assertSame( 'closed', RWF_CPT::get_meta( $closed, 'status' ) );
+		$this->assertCount( 2, $GLOBALS['rwf_test_posts'] );
+	}
+
+	public function test_failed_intake_holds_action_and_non_expiring_guard(): void {
+		$scope = $this->control_scope();
+		$finding = 'wp.debug_display_policy';
+		$claim = $this->control_claim();
+		$clock = static function () { return 5001; };
+		$GLOBALS['rwf_test_insert_fail'] = true;
+		$this->assertSame( 'reconcile', RWF_Security_Flow_Intake::ensure_control( $this->store, $scope, $finding, $claim, $clock )['result'] );
+		$guard = 'rwf_security_create_' . hash( 'sha256', RWF_Security_Finding::dedupe_key( 'portal-a', 42, $finding ) );
+		$this->assertNotEmpty( get_option( $guard ) );
+		$this->assertCount( 0, $GLOBALS['rwf_test_posts'] );
+		$GLOBALS['rwf_test_insert_fail'] = false;
+		$this->assertSame( 'reconcile', $this->store->claim_delivery( 'portal-a', 42, $finding, 7000, 1000 )['result'] );
+		$this->assertCount( 0, $GLOBALS['rwf_test_posts'] );
+	}
+
+	public function test_wrong_owner_and_legacy_route_cannot_create_duplicate(): void {
+		$scope = $this->control_scope();
+		$finding = 'wp.debug_display_policy';
+		$args = RWF_Security_Flow_Intake::control_args( $scope, $finding );
+		$args['customer_user_id'] = 99;
+		RWF_Intake::create_item( $args );
+		$claim = $this->control_claim();
+		$clock = static function () { return 5001; };
+		$this->assertSame( 'reconcile', RWF_Security_Flow_Intake::ensure_control( $this->store, $scope, $finding, $claim, $clock )['result'] );
+		$this->assertCount( 1, $GLOBALS['rwf_test_posts'] );
+		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertSame( 'invalid', RWF_Security_Flow_Intake::ensure_control( $this->store, $scope, 'wp.component_advisory', $claim, $clock )['result'] );
 	}
 }
