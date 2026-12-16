@@ -24,7 +24,7 @@ final class RWF_Security_Persistence {
 	 */
 	public static function open( PDO $db, $prefix ) {
 		try {
-			if ( PHP_INT_SIZE < 8 || 3 !== count( RWF_Security_Storage::schema( $prefix ) ) ||
+			if ( PHP_INT_SIZE < 8 || 4 !== count( RWF_Security_Storage::schema( $prefix ) ) ||
 				'mysql' !== $db->getAttribute( PDO::ATTR_DRIVER_NAME ) ||
 				$db->getAttribute( PDO::ATTR_PERSISTENT ) ||
 				PDO::ERRMODE_EXCEPTION !== $db->getAttribute( PDO::ATTR_ERRMODE ) ||
@@ -198,9 +198,17 @@ final class RWF_Security_Persistence {
 			if ( in_array( $state, array( 'claimed', 'executing' ), true ) && (int) $row['lease_until_ms'] > $now ) {
 				return array( 'result' => 'busy' );
 			}
-			if ( (int) $row['id'] > 9007199254740991 || 'executing' === $state || ! in_array( $state, array( 'pending', 'claimed' ), true ) ||
-				! $this->delivery_current( $checkpoint, $row, $now ) || (int) $row['attempts'] >= 3 ) {
-				return $this->mark_reconcile( $row['id'] );
+			if ( 'executing' === $state ) {
+				return $this->mark_reconcile( $row['id'], 'expired_execution' );
+			}
+			if ( (int) $row['id'] > 9007199254740991 || ! in_array( $state, array( 'pending', 'claimed' ), true ) ) {
+				return $this->mark_reconcile( $row['id'], 'invalid_action' );
+			}
+			if ( ! $this->delivery_current( $checkpoint, $row, $now ) ) {
+				return $this->mark_reconcile( $row['id'], 'evidence_changed' );
+			}
+			if ( (int) $row['attempts'] >= 3 ) {
+				return $this->mark_reconcile( $row['id'], 'attempts_exhausted' );
 			}
 			if ( (int) $row['available_at_ms'] > $now ) {
 				return array( 'result' => 'not_ready' );
@@ -223,7 +231,7 @@ final class RWF_Security_Persistence {
 				return array( 'result' => 'expired' );
 			}
 			if ( ! $this->delivery_current( $checkpoint, $row, $now ) ) {
-				return $this->mark_reconcile( $row['id'] );
+				return $this->mark_reconcile( $row['id'], 'evidence_changed' );
 			}
 			$o = $this->table( 'outbox' );
 			$this->execute( "UPDATE {$o} SET delivery_state='executing' WHERE id=?", array( $row['id'] ) );
@@ -244,17 +252,23 @@ final class RWF_Security_Persistence {
 			return array( 'result' => 'invalid' );
 		}
 		return $this->with_delivery_owner( $portal_id, $site_id, $finding_id, $id, $token, $now, 'executing', function ( $checkpoint, $row, $now ) use ( $outcome, $verified_item_id ) {
-			if ( 'uncertain' === $outcome || (int) $row['lease_until_ms'] <= $now || ! $this->delivery_current( $checkpoint, $row, $now ) ) {
-				return $this->mark_reconcile( $row['id'] );
+			if ( 'uncertain' === $outcome ) {
+				return $this->mark_reconcile( $row['id'], 'uncertain_effect' );
+			}
+			if ( (int) $row['lease_until_ms'] <= $now ) {
+				return $this->mark_reconcile( $row['id'], 'expired_execution' );
+			}
+			if ( ! $this->delivery_current( $checkpoint, $row, $now ) ) {
+				return $this->mark_reconcile( $row['id'], 'executed_stale_evidence' );
 			}
 			if ( 'ensure_item' === $row['action'] ) {
 				if ( null === $verified_item_id || ( null !== $checkpoint['item_id'] && (string) $checkpoint['item_id'] !== (string) $verified_item_id ) ) {
-					return $this->mark_reconcile( $row['id'] );
+					return $this->mark_reconcile( $row['id'], 'unverified_item' );
 				}
 				$c = $this->table( 'checkpoint' );
 				$this->execute( "UPDATE {$c} SET item_id=? WHERE finding_key=?", array( $verified_item_id, $row['finding_key'] ) );
 			} elseif ( null !== $verified_item_id ) {
-				return $this->mark_reconcile( $row['id'] );
+				return $this->mark_reconcile( $row['id'], 'unverified_item' );
 			}
 			$o = $this->table( 'outbox' );
 			$this->execute( "UPDATE {$o} SET delivery_state='completed',lease_token=NULL,lease_until_ms=NULL WHERE id=?", array( $row['id'] ) );
@@ -262,10 +276,138 @@ final class RWF_Security_Persistence {
 		} );
 	}
 
-	private function mark_reconcile( $id ) {
+	private function mark_reconcile( $id, $reason ) {
 		$o = $this->table( 'outbox' );
-		$this->execute( "UPDATE {$o} SET delivery_state='reconcile',lease_token=NULL,lease_until_ms=NULL WHERE id=?", array( $id ) );
+		$this->execute( "UPDATE {$o} SET delivery_state='reconcile',lease_token=NULL,lease_until_ms=NULL,hold_version=hold_version+1,hold_reason=? WHERE id=?", array( $reason, $id ) );
 		return array( 'result' => 'reconcile' );
+	}
+
+	/**
+	 * Return the oldest held action and current evidence for an authorized
+	 * operator review. No lease tokens, customer data or raw evidence.
+	 * The surrounding adapter must authenticate and authorize the reviewer.
+	 */
+	public function reconciliation_hold( $portal_id, $site_id, $finding_id, $now ) {
+		return $this->delivery_transaction( $portal_id, $site_id, $finding_id, $now, function ( $checkpoint, $key, $now ) {
+			$o = $this->table( 'outbox' );
+			$row = $this->execute( "SELECT * FROM {$o} WHERE finding_key=? AND delivery_state<>'completed' ORDER BY revision,id LIMIT 1 FOR UPDATE", array( $key ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! $row || 'reconcile' !== $row['delivery_state'] ) {
+				return array( 'result' => 'no_hold' );
+			}
+			return array(
+				'result' => 'reconcile',
+				'id' => (string) $row['id'],
+				'hold_version' => (int) $row['hold_version'],
+				'hold_reason' => $row['hold_reason'],
+				'action' => $row['action'],
+				'action_revision' => (int) $row['revision'],
+				'checkpoint_revision' => (int) $checkpoint['revision'],
+				'finding_state' => $checkpoint['finding_state'],
+				'review_required' => 1 === (int) $checkpoint['review_required'],
+				'valid_until_ms' => (int) $checkpoint['valid_until_ms'],
+				'item_id' => null === $checkpoint['item_id'] ? null : (int) $checkpoint['item_id'],
+				'attempts' => (int) $row['attempts'],
+			);
+		} );
+	}
+
+	/**
+	 * Record an explicit, authorized operator decision using an opaque,
+	 * immutable evidence reference. The trusted review adapter must verify
+	 * the previous worker is stopped, actual WordPress effect/absence,
+	 * ownership, and workflow state before constructing this attestation.
+	 * A boolean supplied by a request is NOT proof. No HTTP route exists.
+	 *
+	 * confirm_effect: effect verified; link only a verified canonical item.
+	 * retry_absent: effect proved absent, still current, reset bounded lease.
+	 * retire_superseded: effect proved absent and newer evidence reviewed.
+	 * The same review ID and canonical decision can be replayed safely.
+	 */
+	public function reconcile_delivery( $portal_id, $site_id, $finding_id, $id, $review, $now ) {
+		if ( ! is_string( $id ) || ! preg_match( '/\A[1-9][0-9]{0,15}\z/', $id ) || (int) $id > 9007199254740991 ||
+			! is_array( $review ) || true !== ( $review['worker_stopped'] ?? null ) ||
+			! $this->review_identifier( $review['review_id'] ?? null, 128 ) ||
+			! $this->review_identifier( $review['actor_id'] ?? null, 64 ) ||
+			! $this->review_identifier( $review['evidence_ref'] ?? null, 128 ) ||
+			! $this->positive_review_number( $review['hold_version'] ?? null ) ||
+			! $this->positive_review_number( $review['checkpoint_revision'] ?? null ) ||
+			! array_key_exists( 'expected_item_id', $review ) ||
+			( null !== $review['expected_item_id'] && ! $this->positive_review_number( $review['expected_item_id'] ) ) ||
+			( isset( $review['verified_item_id'] ) && ! $this->positive_review_number( $review['verified_item_id'] ) ) ||
+			! in_array( $review['decision'] ?? null, array( 'confirm_effect', 'retry_absent', 'retire_superseded' ), true ) ) {
+			return array( 'result' => 'invalid' );
+		}
+		$decision = $review['decision'];
+		$verified = $review['verified_item_id'] ?? null;
+		if ( 'confirm_effect' !== $decision && null !== $verified ) {
+			return array( 'result' => 'invalid' );
+		}
+		return $this->delivery_transaction( $portal_id, $site_id, $finding_id, $now, function ( $checkpoint, $key, $now ) use ( $id, $review, $decision, $verified ) {
+			$o = $this->table( 'outbox' );
+			$a = $this->table( 'reconciliation' );
+			$digest = hash( 'sha256', json_encode( array( $key, $id, $review['review_id'], $review['actor_id'], $review['evidence_ref'], $review['hold_version'], $review['checkpoint_revision'], $review['expected_item_id'], $decision, $verified ) ) );
+			$prior = $this->execute( "SELECT payload_digest FROM {$a} WHERE finding_key=? AND review_id=? FOR UPDATE", array( $key, $review['review_id'] ) )->fetchColumn();
+			if ( false !== $prior ) {
+				return array( 'result' => hash_equals( (string) $prior, $digest ) ? 'review_replay' : 'review_conflict' );
+			}
+			$row = $this->execute( "SELECT * FROM {$o} WHERE finding_key=? AND delivery_state<>'completed' ORDER BY revision,id LIMIT 1 FOR UPDATE", array( $key ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! $row || (string) $row['id'] !== $id || 'reconcile' !== $row['delivery_state'] ) {
+				return array( 'result' => 'hold_changed' );
+			}
+			if ( (string) $row['hold_version'] !== (string) $review['hold_version'] || ! is_string( $row['hold_reason'] ) || '' === $row['hold_reason'] ) {
+				return array( 'result' => 'hold_changed' );
+			}
+			if ( (string) $checkpoint['revision'] !== (string) $review['checkpoint_revision'] ||
+				( null === $checkpoint['item_id'] ? null : (string) $checkpoint['item_id'] ) !== ( null === $review['expected_item_id'] ? null : (string) $review['expected_item_id'] ) ||
+				(int) $checkpoint['observed_at_ms'] > $now ) {
+				return array( 'result' => 'checkpoint_changed' );
+			}
+			if ( ! in_array( $row['action'], array( 'ensure_item', 'request_triage', 'manual_triage', 'record_recurrence', 'record_verification', 'record_review' ), true ) ||
+				(int) $row['revision'] > (int) $checkpoint['revision'] ) {
+				return array( 'result' => 'manual_review_required' );
+			}
+			if ( 'retry_absent' === $decision ) {
+				if ( ! $this->delivery_current( $checkpoint, $row, $now ) || ( 'ensure_item' === $row['action'] && null !== $checkpoint['item_id'] ) ) {
+					return array( 'result' => 'manual_review_required' );
+				}
+			} elseif ( 'retire_superseded' === $decision ) {
+				if ( (int) $row['revision'] >= (int) $checkpoint['revision'] ) {
+					return array( 'result' => 'manual_review_required' );
+				}
+				// An open unlinked finding must still have a current ensure
+				// action before the older, proved-absent action can retire.
+				if ( 'ensure_item' === $row['action'] && 'open' === $checkpoint['finding_state'] && null === $checkpoint['item_id'] ) {
+					$replacement = $this->execute( "SELECT id FROM {$o} WHERE finding_key=? AND revision=? AND action='ensure_item' AND delivery_state='pending' FOR UPDATE", array( $key, $checkpoint['revision'] ) )->fetchColumn();
+					if ( false === $replacement ) {
+						return array( 'result' => 'manual_review_required' );
+					}
+				}
+			} elseif ( 'ensure_item' === $row['action'] ) {
+				if ( null === $verified || ( null !== $checkpoint['item_id'] && (string) $checkpoint['item_id'] !== (string) $verified ) ) {
+					return array( 'result' => 'manual_review_required' );
+				}
+				$c = $this->table( 'checkpoint' );
+				$this->execute( "UPDATE {$c} SET item_id=? WHERE finding_key=?", array( $verified, $key ) );
+			} elseif ( null !== $verified ) {
+				return array( 'result' => 'manual_review_required' );
+			}
+
+			$this->execute( "INSERT INTO {$a} (finding_key,outbox_id,hold_version,action_revision,checkpoint_revision,review_id,actor_id,evidence_ref,decision,hold_reason,prior_attempts,verified_item_id,reviewed_at_ms,payload_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", array( $key, $id, $row['hold_version'], $row['revision'], $checkpoint['revision'], $review['review_id'], $review['actor_id'], $review['evidence_ref'], $decision, $row['hold_reason'], $row['attempts'], $verified, $now, $digest ) );
+			if ( 'retry_absent' === $decision ) {
+				$this->execute( "UPDATE {$o} SET delivery_state='pending',attempts=0,available_at_ms=?,hold_reason=NULL,lease_token=NULL,lease_until_ms=NULL WHERE id=?", array( $now, $id ) );
+				return array( 'result' => 'requeued' );
+			}
+			$this->execute( "UPDATE {$o} SET delivery_state='completed',hold_reason=NULL,lease_token=NULL,lease_until_ms=NULL WHERE id=?", array( $id ) );
+			return array( 'result' => 'reconciled' );
+		} );
+	}
+
+	private function positive_review_number( $value ) {
+		return is_int( $value ) && $value > 0 && $value <= 9007199254740991;
+	}
+
+	private function review_identifier( $value, $max ) {
+		return is_string( $value ) && strlen( $value ) <= $max && 1 === preg_match( '/\A[A-Za-z0-9][A-Za-z0-9._:-]*\z/', $value );
 	}
 
 	private function delivery_current( $checkpoint, $row, $now ) {

@@ -39,7 +39,7 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 			if ( $this->pdo->inTransaction() ) {
 				$this->pdo->rollBack();
 			}
-			foreach ( array( 'outbox', 'history', 'checkpoint' ) as $suffix ) {
+			foreach ( array( 'reconciliation', 'outbox', 'history', 'checkpoint' ) as $suffix ) {
 				$this->pdo->exec( 'DROP TABLE IF EXISTS ' . $this->table( $suffix ) );
 			}
 		}
@@ -262,5 +262,145 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 		$this->assertSame( 'executing', $this->begin( $claim )['result'] );
 		$this->assertSame( 'completed', $this->finish( $claim, 5002, 'completed', null )['result'] );
 		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
+	}
+
+	private function hold( $now = 5003, $portal = 'portal-a', $site = 42 ) {
+		return $this->store->reconciliation_hold( $portal, $site, 'finding-1', $now );
+	}
+
+	private function review( $hold, $decision, $id = 'review-1', $verified = null ) {
+		return array(
+			'review_id' => $id,
+			'actor_id' => 'operator-1',
+			'evidence_ref' => 'verification-1',
+			'hold_version' => $hold['hold_version'],
+			'checkpoint_revision' => $hold['checkpoint_revision'],
+			'expected_item_id' => $hold['item_id'],
+			'worker_stopped' => true,
+			'decision' => $decision,
+			'verified_item_id' => $verified,
+		);
+	}
+
+	private function reconcile( $hold, $review, $now = 5004, $portal = 'portal-a', $site = 42 ) {
+		return $this->store->reconcile_delivery( $portal, $site, 'finding-1', $hold['id'], $review, $now );
+	}
+
+	private function uncertain_hold() {
+		$this->assertSame( 'accepted', $this->accept() );
+		$claim = $this->claim();
+		$this->assertSame( 'executing', $this->begin( $claim )['result'] );
+		$this->assertSame( 'reconcile', $this->finish( $claim, 5002, 'uncertain', null )['result'] );
+		$hold = $this->hold();
+		$this->assertSame( 'uncertain_effect', $hold['hold_reason'] );
+		$this->assertSame( 1, $hold['hold_version'] );
+		$this->assertArrayNotHasKey( 'lease_token', $hold );
+		return $hold;
+	}
+
+	public function test_review_scope_attestation_and_confirmed_effect_audit(): void {
+		$hold = $this->uncertain_hold();
+		$review = $this->review( $hold, 'confirm_effect', 'review-1', 123 );
+		$this->assertSame( 'not_found', $this->reconcile( $hold, $review, 5004, 'portal-b' )['result'] );
+		$this->assertSame( 'not_found', $this->hold( 5004, 'portal-a', 43 )['result'] );
+		$invalid = $review;
+		$invalid['worker_stopped'] = false;
+		$this->assertSame( 'invalid', $this->reconcile( $hold, $invalid )['result'] );
+		$invalid = $review;
+		$invalid['evidence_ref'] = "raw evidence\nsecret";
+		$this->assertSame( 'invalid', $this->reconcile( $hold, $invalid )['result'] );
+		$this->assertSame( 'manual_review_required', $this->reconcile( $hold, $this->review( $hold, 'confirm_effect' ) )['result'] );
+		$this->assertCount( 0, $this->rows( 'reconciliation' ) );
+		$this->assertSame( 'reconciled', $this->reconcile( $hold, $review )['result'] );
+		$this->assertSame( 'review_replay', $this->reconcile( $hold, $review, 5005 )['result'] );
+		$conflict = $review;
+		$conflict['verified_item_id'] = 456;
+		$this->assertSame( 'review_conflict', $this->reconcile( $hold, $conflict )['result'] );
+		$this->assertSame( '123', (string) $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertSame( 'completed', $this->rows( 'outbox' )[0]['delivery_state'] );
+		$audit = $this->rows( 'reconciliation' );
+		$this->assertCount( 1, $audit );
+		$this->assertSame( 'operator-1', $audit[0]['actor_id'] );
+		$this->assertSame( 'verification-1', $audit[0]['evidence_ref'] );
+		$this->assertSame( 'uncertain_effect', $audit[0]['hold_reason'] );
+		$this->assertSame( '123', (string) $audit[0]['verified_item_id'] );
+	}
+
+	public function test_retry_requires_fresh_evidence_and_newer_hold_fences_old_reviews(): void {
+		$hold = $this->uncertain_hold();
+		$review = $this->review( $hold, 'retry_absent' );
+		$this->assertSame( 'manual_review_required', $this->reconcile( $hold, $review, 60000 )['result'] );
+		$this->assertSame( 'requeued', $this->reconcile( $hold, $review )['result'] );
+		$this->assertSame( '0', (string) $this->rows( 'outbox' )[0]['attempts'] );
+		$claim = $this->claim( 5004 );
+		$this->assertSame( 'executing', $this->begin( $claim, 5005 )['result'] );
+		$this->assertSame( 'reconcile', $this->finish( $claim, 5006, 'uncertain', null )['result'] );
+		$second = $this->hold( 5007 );
+		$this->assertSame( 2, $second['hold_version'] );
+		$this->assertSame( 'review_replay', $this->reconcile( $hold, $review, 5008 )['result'] );
+		$review['review_id'] = 'different-old-review';
+		$this->assertSame( 'hold_changed', $this->reconcile( $hold, $review, 5008 )['result'] );
+		$this->assertSame( 'requeued', $this->reconcile( $second, $this->review( $second, 'retry_absent', 'review-2' ), 5008 )['result'] );
+		$this->assertCount( 2, $this->rows( 'reconciliation' ) );
+	}
+
+	public function test_changed_checkpoint_requires_fresh_review_and_safe_retirement(): void {
+		$hold = $this->uncertain_hold();
+		$review = $this->review( $hold, 'retire_superseded' );
+		$this->assertSame( 'manual_review_required', $this->reconcile( $hold, $review )['result'] );
+		$this->assertSame( 'accepted', $this->accept( 2000, 1000, 'resolve', 'resolved' ) );
+		$this->assertSame( 'checkpoint_changed', $this->reconcile( $hold, $review )['result'] );
+		$current = $this->hold();
+		$this->assertSame( 2, $current['checkpoint_revision'] );
+		$this->assertSame( 'manual_review_required', $this->reconcile( $current, $this->review( $current, 'retry_absent' ) )['result'] );
+		$this->assertSame( 'reconciled', $this->reconcile( $current, $this->review( $current, 'retire_superseded' ) )['result'] );
+		$this->assertSame( 'record_verification', $this->claim( 5004 )['action'] );
+		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
+	}
+
+	public function test_open_unlinked_finding_cannot_lose_ensure_action_on_retirement(): void {
+		$this->uncertain_hold();
+		$this->assertSame( 'accepted', $this->accept( 2000, 1000, 'review', 'open' ) );
+		$hold = $this->hold();
+		$this->assertSame( 'manual_review_required', $this->reconcile( $hold, $this->review( $hold, 'retire_superseded' ) )['result'] );
+		$this->assertSame( 'accepted', $this->accept( 3000, 2000, 'retain', 'open' ) );
+		$hold = $this->hold();
+		$this->assertSame( 'reconciled', $this->reconcile( $hold, $this->review( $hold, 'retire_superseded' ) )['result'] );
+		$this->assertCount( 1, $this->rows( 'reconciliation' ) );
+		// Old review action still needs reconciliation; the current ensure
+		// action remains durable and is not erased or executed prematurely.
+		$this->assertSame( 'reconcile', $this->claim( 5004 )['result'] );
+		$this->assertCount( 3, $this->rows( 'outbox' ) );
+	}
+
+	public function test_mismatched_verified_link_cannot_replace_current_item(): void {
+		$hold = $this->uncertain_hold();
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'checkpoint' ) . ' SET item_id=123' );
+		$this->assertSame( 'checkpoint_changed', $this->reconcile( $hold, $this->review( $hold, 'confirm_effect', 'review-1', 456 ) )['result'] );
+		$hold = $this->hold();
+		$this->assertSame( 'manual_review_required', $this->reconcile( $hold, $this->review( $hold, 'confirm_effect', 'review-1', 456 ) )['result'] );
+		$this->assertSame( '123', (string) $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertCount( 0, $this->rows( 'reconciliation' ) );
+		$this->assertSame( 'reconciled', $this->reconcile( $hold, $this->review( $hold, 'confirm_effect', 'review-1', 123 ) )['result'] );
+	}
+
+	public function test_audit_and_link_rollback_as_one_transaction(): void {
+		$hold = $this->uncertain_hold();
+		$review = $this->review( $hold, 'confirm_effect', 'review-1', 123 );
+		$trigger = $this->prefix . 'fail_review';
+		$this->pdo->exec( 'CREATE TRIGGER ' . $trigger . ' BEFORE UPDATE ON ' . $this->table( 'outbox' ) . " FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test rollback'" );
+		$this->assertSame( 'storage_error', $this->reconcile( $hold, $review )['result'] );
+		$this->assertNull( $this->rows( 'checkpoint' )[0]['item_id'] );
+		$this->assertCount( 0, $this->rows( 'reconciliation' ) );
+		$this->assertSame( 'reconcile', $this->rows( 'outbox' )[0]['delivery_state'] );
+		$this->pdo->exec( 'DROP TRIGGER ' . $trigger );
+		$this->store = RWF_Security_Persistence::open( $this->connect(), $this->prefix );
+		$this->assertSame( 'reconciled', $this->reconcile( $hold, $review )['result'] );
+		$this->assertCount( 1, $this->rows( 'reconciliation' ) );
+	}
+
+	public function test_old_draft_schema_is_not_accepted_for_reconciliation(): void {
+		$this->pdo->exec( 'ALTER TABLE ' . $this->table( 'outbox' ) . ' DROP COLUMN hold_reason' );
+		$this->assertNull( RWF_Security_Persistence::open( $this->pdo, $this->prefix ) );
 	}
 }

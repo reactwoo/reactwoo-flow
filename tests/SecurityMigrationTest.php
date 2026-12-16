@@ -18,8 +18,9 @@ final class SecurityMigrationTest extends TestCase {
 			public function get_results( $sql, $format ) {
 				$is_checkpoint = false !== strpos( $sql, 'checkpoint' );
 				$is_history = false !== strpos( $sql, 'history' );
+				$is_reconciliation = false !== strpos( $sql, 'reconciliation' );
 				if ( 0 === strpos( $sql, 'SHOW INDEX' ) ) {
-					$indexes = $is_checkpoint ? array( 'PRIMARY' => array( 'finding_key' ) ) : ( $is_history ? array( 'PRIMARY' => array( 'finding_key', 'observed_at_ms' ) ) : array( 'PRIMARY' => array( 'id' ), 'finding_action' => array( 'finding_key', 'revision', 'action' ) ) );
+					$indexes = $is_checkpoint ? array( 'PRIMARY' => array( 'finding_key' ) ) : ( $is_history ? array( 'PRIMARY' => array( 'finding_key', 'observed_at_ms' ) ) : ( $is_reconciliation ? array( 'PRIMARY' => array( 'id' ), 'finding_review' => array( 'finding_key', 'review_id' ), 'action_hold' => array( 'outbox_id', 'hold_version' ) ) : array( 'PRIMARY' => array( 'id' ), 'finding_action' => array( 'finding_key', 'revision', 'action' ) ) ) );
 					$rows = array();
 					foreach ( $indexes as $name => $fields ) {
 						foreach ( $fields as $i => $field ) {
@@ -30,7 +31,7 @@ final class SecurityMigrationTest extends TestCase {
 				}
 				$fields = $is_checkpoint ? 'finding_key:c73:a,portal_id:v64:a,site_id:b,observed_at_ms:b:n,valid_until_ms:b:n,finding_state:v16,review_required:t,item_id:b:n,revision:b' :
 					( $is_history ? 'finding_key:c73:a,observed_at_ms:b,valid_until_ms:b,decision:v16,finding_state:v16,review_required:t,source_revision:v128:a,payload_digest:c64:a' :
-					'id:b:i,finding_key:c73:a,revision:b,action:v32,target_status:v32:n,delivery_state:v16,attempts:u,available_at_ms:b,lease_until_ms:b:n,lease_token:c64:an' );
+					( $is_reconciliation ? 'id:b:i,finding_key:c73:a,outbox_id:b,hold_version:b,action_revision:b,checkpoint_revision:b,review_id:v128:a,actor_id:v64:a,evidence_ref:v128:a,decision:v32,hold_reason:v32,prior_attempts:u,verified_item_id:b:n,reviewed_at_ms:b,payload_digest:c64:a' : 'id:b:i,finding_key:c73:a,revision:b,action:v32,target_status:v32:n,delivery_state:v16,attempts:u,available_at_ms:b,lease_until_ms:b:n,lease_token:c64:an,hold_version:b,hold_reason:v32:n' ) );
 				$rows = array();
 				foreach ( explode( ',', $fields ) as $field ) {
 					$parts = explode( ':', $field );
@@ -57,7 +58,7 @@ final class SecurityMigrationTest extends TestCase {
 	public function test_installer_only_creates_missing_tables_and_checks_metadata(): void {
 		$db = $this->database();
 		$this->assertTrue( RWF_Security_Migration::install( $db ) );
-		$this->assertCount( 3, $db->queries );
+		$this->assertCount( 4, $db->queries );
 		foreach ( $db->queries as $sql ) {
 			$this->assertStringStartsWith( 'CREATE TABLE IF NOT EXISTS wp_2_rwf_sec_', $sql );
 		}

@@ -16,7 +16,7 @@ class RWF_Security_Migration {
 	public static function install( $db ) {
 		$prefix = $db->prefix ?? null;
 		$ddl = RWF_Security_Storage::schema( $prefix );
-		if ( count( $ddl ) !== 3 ) {
+		if ( count( $ddl ) !== 4 ) {
 			return false;
 		}
 		foreach ( $ddl as $sql ) {
@@ -30,13 +30,14 @@ class RWF_Security_Migration {
 	/** Check actual engine, column shape and exact unique index column order. */
 	public static function verify( $db ) {
 		$prefix = $db->prefix ?? null;
-		if ( count( RWF_Security_Storage::schema( $prefix ) ) !== 3 ) {
+		if ( count( RWF_Security_Storage::schema( $prefix ) ) !== 4 ) {
 			return false;
 		}
 		$required = array(
 			'rwf_sec_checkpoint' => array( 'PRIMARY' => array( 'finding_key' ) ),
 			'rwf_sec_history' => array( 'PRIMARY' => array( 'finding_key', 'observed_at_ms' ) ),
 			'rwf_sec_outbox' => array( 'PRIMARY' => array( 'id' ), 'finding_action' => array( 'finding_key', 'revision', 'action' ) ),
+			'rwf_sec_reconciliation' => array( 'PRIMARY' => array( 'id' ), 'finding_review' => array( 'finding_key', 'review_id' ), 'action_hold' => array( 'outbox_id', 'hold_version' ) ),
 		);
 		$definitions = array_combine( array_keys( $required ), RWF_Security_Storage::schema( $prefix ) );
 		foreach ( $required as $suffix => $indexes ) {
