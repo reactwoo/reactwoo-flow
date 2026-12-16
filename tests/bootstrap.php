@@ -420,3 +420,4 @@ require_once $base . 'integrations/class-rwf-integration-cursor-mcp.php';
 require_once $base . 'class-rwf-integrations.php';
 require_once $base . 'class-rwf-intake.php';
 require_once $base . 'class-rwf-email-intake.php';
+require_once $base . 'class-rwf-incident-queue.php';

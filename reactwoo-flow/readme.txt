@@ -5,7 +5,7 @@ Tested up to: 6.8
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 0.8.2
+Stable tag: 0.9.0
 
 Internal ReactWoo operations platform for intake, triage, and agent orchestration.
 
@@ -20,6 +20,9 @@ ReactWoo Flow manages product ideas, support tickets, bug reports, and release t
 3. Configure agent providers under **ReactWoo Flow → Settings**.
 
 == Changelog ==
+
+= 0.9.0 =
+* Added: incident queue for maintenance-hub incidents (Connect P3-04). Agents list open incidents (GET /reactwoo-flow/v1/incidents) and claim them (POST /incidents/<id>/claim). If an incident is neither claimed nor moved on from Needs Triage within 30 minutes of cover time (07:00-22:00 Africa/Johannesburg), support@reactwoo.com is emailed once. The email is marked Auto-Submitted, so email intake skips it.
 
 = 0.8.2 =
 * Added: a global GitHub webhook secret in Settings. Signature checks use it first, then the matching per-product secret. A blank save keeps the saved secret, and clearing it is a separate tick box. The saved value is never shown in the page.
