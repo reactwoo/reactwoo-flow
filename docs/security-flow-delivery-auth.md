@@ -10,3 +10,5 @@ This slice is stacked on API #48 and Flow #8 without changing those independentl
 - Outbox lease deadline remains authoritative. Each retry uses a new nonce and the identical immutable event bytes. A network timeout, bad signature, or missing ACK must never delete work; existing bounded retry and reconciliation policy applies. No automatic side effects or credentials are added in this slice.
 
 Pending: actual TLS-only request adapter/route with raw headers and bounded deadlines; durable nonce store/fail-closed authority fencing with current credential generation and local entitlement; isolated cross-service Redis + MariaDB HTTP test including replay, rotation, concurrent revoke, crash/ambiguous commit, expiry and request/ACK tamper. Independent security QA and explicit activation approval before any runtime use.
+
+CI note: this stacked draft targets main to exercise the combined tree with current main (including existing bug fixes) without modifying the parent PR's frozen head. Parent independent QA and merge are prerequisites, followed by explicit diff/tree reconciliation and exact-head retest. No merge or activation approval.
