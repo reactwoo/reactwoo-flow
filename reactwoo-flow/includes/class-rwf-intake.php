@@ -57,6 +57,31 @@ class RWF_Intake {
 		$submitted = isset( $_GET['rwf_intake_submitted'] ) && '1' === sanitize_text_field( wp_unslash( $_GET['rwf_intake_submitted'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$error     = isset( $_GET['rwf_intake_error'] ) ? sanitize_key( wp_unslash( $_GET['rwf_intake_error'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
+		$show_internal = self::current_user_can_use_internal_options();
+		$products      = self::filter_internal_options( RWF_CPT::get_products(), self::INTERNAL_PRODUCTS, $show_internal );
+		$item_types    = self::filter_internal_options( RWF_CPT::get_item_types(), self::INTERNAL_ITEM_TYPES, $show_internal );
+
+		$selected_product   = self::posted_value( 'rwf_product', sanitize_key( (string) $atts['product'] ) );
+		$selected_item_type = self::posted_value( 'rwf_item_type', sanitize_key( (string) $atts['item_type'] ) );
+
+		// Logged-in prefill. A value posted back to this page wins, even when empty.
+		$reporter_value = self::posted_value( 'rwf_reporter', null );
+		$email_value    = self::posted_value( 'rwf_customer_email', null );
+		if ( is_user_logged_in() ) {
+			$current_user = wp_get_current_user();
+			if ( null === $reporter_value ) {
+				$reporter_value = isset( $current_user->display_name ) ? (string) $current_user->display_name : '';
+			}
+			if ( null === $email_value ) {
+				$email_value = isset( $current_user->user_email ) ? (string) $current_user->user_email : '';
+			}
+		}
+		$reporter_value = (string) $reporter_value;
+		$email_value    = (string) $email_value;
+
+		// Keep the optional panel open when it holds a submitted value or the form came back with an error.
+		$details_open = '' !== $error || self::has_posted_optional_value();
+
 		ob_start();
 		?>
 		<div class="rwf-intake">
@@ -82,8 +107,8 @@ class RWF_Intake {
 						<span><?php esc_html_e( 'Product', 'reactwoo-flow' ); ?></span>
 						<select name="rwf_product" required>
 							<option value=""><?php esc_html_e( 'Select product', 'reactwoo-flow' ); ?></option>
-							<?php foreach ( RWF_CPT::get_products() as $value => $label ) : ?>
-								<option value="<?php echo esc_attr( $value ); ?>" <?php selected( $atts['product'], $value ); ?>>
+							<?php foreach ( $products as $value => $label ) : ?>
+								<option value="<?php echo esc_attr( $value ); ?>" <?php selected( $selected_product, $value ); ?>>
 									<?php echo esc_html( $label ); ?>
 								</option>
 							<?php endforeach; ?>
@@ -93,8 +118,8 @@ class RWF_Intake {
 					<label>
 						<span><?php esc_html_e( 'Request Type', 'reactwoo-flow' ); ?></span>
 						<select name="rwf_item_type" required>
-							<?php foreach ( RWF_CPT::get_item_types() as $value => $label ) : ?>
-								<option value="<?php echo esc_attr( $value ); ?>" <?php selected( $atts['item_type'], $value ); ?>>
+							<?php foreach ( $item_types as $value => $label ) : ?>
+								<option value="<?php echo esc_attr( $value ); ?>" <?php selected( $selected_item_type, $value ); ?>>
 									<?php echo esc_html( $label ); ?>
 								</option>
 							<?php endforeach; ?>
@@ -103,12 +128,12 @@ class RWF_Intake {
 
 					<label>
 						<span><?php esc_html_e( 'Your Name', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_reporter" autocomplete="name" />
+						<input type="text" name="rwf_reporter" autocomplete="name" value="<?php echo esc_attr( $reporter_value ); ?>" />
 					</label>
 
 					<label>
 						<span><?php esc_html_e( 'Email', 'reactwoo-flow' ); ?></span>
-						<input type="email" name="rwf_customer_email" autocomplete="email" />
+						<input type="email" name="rwf_customer_email" autocomplete="email" value="<?php echo esc_attr( $email_value ); ?>" />
 					</label>
 				</div>
 
@@ -122,97 +147,102 @@ class RWF_Intake {
 					<textarea name="rwf_description" rows="7" required></textarea>
 				</label>
 
-				<div class="rwf-intake-grid">
+				<details class="rwf-intake-details"<?php echo $details_open ? ' open' : ''; ?>>
+					<summary><?php esc_html_e( 'Add technical details & attachments (optional)', 'reactwoo-flow' ); ?></summary>
+
+					<div class="rwf-intake-grid">
+						<label>
+							<span><?php esc_html_e( 'Plugin Version', 'reactwoo-flow' ); ?></span>
+							<input type="text" name="rwf_plugin_version" />
+						</label>
+
+						<label>
+							<span><?php esc_html_e( 'Site URL', 'reactwoo-flow' ); ?></span>
+							<input type="url" name="rwf_site_url" />
+						</label>
+					</div>
+
+					<div class="rwf-intake-grid">
+						<label>
+							<span><?php esc_html_e( 'WordPress Version', 'reactwoo-flow' ); ?></span>
+							<input type="text" name="rwf_wordpress_version" />
+						</label>
+
+						<label>
+							<span><?php esc_html_e( 'WooCommerce Version', 'reactwoo-flow' ); ?></span>
+							<input type="text" name="rwf_woocommerce_version" />
+						</label>
+
+						<label>
+							<span><?php esc_html_e( 'PHP Version', 'reactwoo-flow' ); ?></span>
+							<input type="text" name="rwf_php_version" />
+						</label>
+
+						<label>
+							<span><?php esc_html_e( 'Theme', 'reactwoo-flow' ); ?></span>
+							<input type="text" name="rwf_theme" />
+						</label>
+
+						<label>
+							<span><?php esc_html_e( 'Browser', 'reactwoo-flow' ); ?></span>
+							<input type="text" name="rwf_browser" />
+						</label>
+
+						<label>
+							<span><?php esc_html_e( 'Device', 'reactwoo-flow' ); ?></span>
+							<input type="text" name="rwf_device" />
+						</label>
+					</div>
+
 					<label>
-						<span><?php esc_html_e( 'Plugin Version', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_plugin_version" />
+						<span><?php esc_html_e( 'Error Message', 'reactwoo-flow' ); ?></span>
+						<textarea name="rwf_error_message" rows="4"></textarea>
 					</label>
 
 					<label>
-						<span><?php esc_html_e( 'Site URL', 'reactwoo-flow' ); ?></span>
-						<input type="url" name="rwf_site_url" />
-					</label>
-				</div>
-
-				<div class="rwf-intake-grid">
-					<label>
-						<span><?php esc_html_e( 'WordPress Version', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_wordpress_version" />
+						<span><?php esc_html_e( 'Steps to Reproduce', 'reactwoo-flow' ); ?></span>
+						<textarea name="rwf_steps_to_reproduce" rows="4"></textarea>
 					</label>
 
-					<label>
-						<span><?php esc_html_e( 'WooCommerce Version', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_woocommerce_version" />
-					</label>
+					<div class="rwf-intake-grid">
+						<label>
+							<span><?php esc_html_e( 'Expected Behaviour', 'reactwoo-flow' ); ?></span>
+							<textarea name="rwf_expected_behaviour" rows="4"></textarea>
+						</label>
 
-					<label>
-						<span><?php esc_html_e( 'PHP Version', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_php_version" />
-					</label>
+						<label>
+							<span><?php esc_html_e( 'Actual Behaviour', 'reactwoo-flow' ); ?></span>
+							<textarea name="rwf_actual_behaviour" rows="4"></textarea>
+						</label>
+					</div>
 
-					<label>
-						<span><?php esc_html_e( 'Theme', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_theme" />
-					</label>
+					<div class="rwf-intake-grid">
+						<label>
+							<span><?php esc_html_e( 'Screenshot URLs', 'reactwoo-flow' ); ?></span>
+							<textarea name="rwf_screenshots" rows="3" placeholder="<?php esc_attr_e( 'One URL per line (optional if uploading files below)', 'reactwoo-flow' ); ?>"></textarea>
+						</label>
 
-					<label>
-						<span><?php esc_html_e( 'Browser', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_browser" />
-					</label>
+						<label>
+							<span><?php esc_html_e( 'Upload Screenshots', 'reactwoo-flow' ); ?></span>
+							<input type="file" name="rwf_screenshot_files[]" accept="image/jpeg,image/png,image/gif,image/webp" multiple />
+							<span class="rwf-intake-hint"><?php esc_html_e( 'Up to 5 images (JPEG, PNG, GIF, WebP).', 'reactwoo-flow' ); ?></span>
+						</label>
+					</div>
 
-					<label>
-						<span><?php esc_html_e( 'Device', 'reactwoo-flow' ); ?></span>
-						<input type="text" name="rwf_device" />
-					</label>
-				</div>
+					<div class="rwf-intake-grid">
+						<label>
+							<span><?php esc_html_e( 'Log Files or Log Excerpts', 'reactwoo-flow' ); ?></span>
+							<textarea name="rwf_log_files" rows="3"></textarea>
+						</label>
 
-				<label>
-					<span><?php esc_html_e( 'Error Message', 'reactwoo-flow' ); ?></span>
-					<textarea name="rwf_error_message" rows="4"></textarea>
-				</label>
+						<label>
+							<span><?php esc_html_e( 'Upload Log Files', 'reactwoo-flow' ); ?></span>
+							<input type="file" name="rwf_log_file_uploads[]" accept=".txt,.log,.csv,text/plain,text/csv" multiple />
+							<span class="rwf-intake-hint"><?php esc_html_e( 'Up to 3 text or log files.', 'reactwoo-flow' ); ?></span>
+						</label>
+					</div>
 
-				<label>
-					<span><?php esc_html_e( 'Steps to Reproduce', 'reactwoo-flow' ); ?></span>
-					<textarea name="rwf_steps_to_reproduce" rows="4"></textarea>
-				</label>
-
-				<div class="rwf-intake-grid">
-					<label>
-						<span><?php esc_html_e( 'Expected Behaviour', 'reactwoo-flow' ); ?></span>
-						<textarea name="rwf_expected_behaviour" rows="4"></textarea>
-					</label>
-
-					<label>
-						<span><?php esc_html_e( 'Actual Behaviour', 'reactwoo-flow' ); ?></span>
-						<textarea name="rwf_actual_behaviour" rows="4"></textarea>
-					</label>
-				</div>
-
-				<div class="rwf-intake-grid">
-					<label>
-						<span><?php esc_html_e( 'Screenshot URLs', 'reactwoo-flow' ); ?></span>
-						<textarea name="rwf_screenshots" rows="3" placeholder="<?php esc_attr_e( 'One URL per line (optional if uploading files below)', 'reactwoo-flow' ); ?>"></textarea>
-					</label>
-
-					<label>
-						<span><?php esc_html_e( 'Upload Screenshots', 'reactwoo-flow' ); ?></span>
-						<input type="file" name="rwf_screenshot_files[]" accept="image/jpeg,image/png,image/gif,image/webp" multiple />
-						<span class="rwf-intake-hint"><?php esc_html_e( 'Up to 5 images (JPEG, PNG, GIF, WebP).', 'reactwoo-flow' ); ?></span>
-					</label>
-				</div>
-
-				<div class="rwf-intake-grid">
-					<label>
-						<span><?php esc_html_e( 'Log Files or Log Excerpts', 'reactwoo-flow' ); ?></span>
-						<textarea name="rwf_log_files" rows="3"></textarea>
-					</label>
-
-					<label>
-						<span><?php esc_html_e( 'Upload Log Files', 'reactwoo-flow' ); ?></span>
-						<input type="file" name="rwf_log_file_uploads[]" accept=".txt,.log,.csv,text/plain,text/csv" multiple />
-						<span class="rwf-intake-hint"><?php esc_html_e( 'Up to 3 text or log files.', 'reactwoo-flow' ); ?></span>
-					</label>
-				</div>
+				</details>
 
 				<button type="submit"><?php esc_html_e( 'Submit Request', 'reactwoo-flow' ); ?></button>
 			</form>
@@ -220,6 +250,108 @@ class RWF_Intake {
 		<?php
 
 		return ob_get_clean();
+	}
+
+	/**
+	 * Products hidden from public/non-staff visitors on the front-end intake form.
+	 */
+	const INTERNAL_PRODUCTS = array( 'internal_infrastructure' );
+
+	/**
+	 * Item types hidden from public/non-staff visitors on the front-end intake form.
+	 */
+	const INTERNAL_ITEM_TYPES = array( 'release_task', 'technical_debt', 'research_spike' );
+
+	/**
+	 * Optional diagnostic and attachment fields grouped in the collapsible panel.
+	 */
+	const OPTIONAL_FIELDS = array(
+		'plugin_version',
+		'site_url',
+		'wordpress_version',
+		'woocommerce_version',
+		'php_version',
+		'theme',
+		'browser',
+		'device',
+		'error_message',
+		'steps_to_reproduce',
+		'expected_behaviour',
+		'actual_behaviour',
+		'screenshots',
+		'log_files',
+	);
+
+	/**
+	 * Whether the current visitor is Flow staff and may see internal-only intake options.
+	 *
+	 * Uses Flow's own staff capability helper (edit_rwf_items or manage_rwf).
+	 *
+	 * @return bool
+	 */
+	public static function current_user_can_use_internal_options() {
+		$can = class_exists( 'RWF_Capabilities' ) ? RWF_Capabilities::can_edit_items() : current_user_can( 'manage_options' );
+
+		/**
+		 * Filters whether the current visitor may use internal-only intake options.
+		 *
+		 * @param bool $can Whether the visitor is Flow staff.
+		 */
+		return (bool) apply_filters( 'rwf_intake_show_internal_options', $can );
+	}
+
+	/**
+	 * Remove internal-only options unless the visitor may use them.
+	 *
+	 * @param array $options       Option key => label.
+	 * @param array $internal_keys Keys hidden from public visitors.
+	 * @param bool  $show_internal Whether to keep internal options.
+	 * @return array
+	 */
+	private static function filter_internal_options( $options, $internal_keys, $show_internal ) {
+		if ( $show_internal ) {
+			return $options;
+		}
+
+		foreach ( $internal_keys as $key ) {
+			unset( $options[ $key ] );
+		}
+
+		return $options;
+	}
+
+	/**
+	 * Read a scalar value posted back to the page rendering the form.
+	 *
+	 * The form posts to admin-post.php and redirects, so this is normally the
+	 * default. It only matters if the form is ever re-rendered on a POST.
+	 *
+	 * @param string      $key     POST field name.
+	 * @param string|null $default Value when the field was not posted.
+	 * @return string|null
+	 */
+	private static function posted_value( $key, $default ) {
+		if ( ! isset( $_POST[ $key ] ) || ! is_scalar( $_POST[ $key ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- display only.
+			return $default;
+		}
+
+		return sanitize_text_field( wp_unslash( $_POST[ $key ] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- display only.
+	}
+
+	/**
+	 * Whether any optional field was posted back with a value.
+	 *
+	 * @return bool
+	 */
+	private static function has_posted_optional_value() {
+		foreach ( self::OPTIONAL_FIELDS as $field ) {
+			$value = self::posted_value( 'rwf_' . $field, '' );
+			if ( '' !== $value ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -244,6 +376,12 @@ class RWF_Intake {
 
 		if ( '' === $title || '' === $description || ! isset( $products[ $product ] ) || ! isset( $item_types[ $item_type ] ) ) {
 			self::redirect_with_error( 'required' );
+		}
+
+		// Internal-only options are hidden from public/non-staff visitors; reject a forged POST too.
+		// Only this front-end form handler is restricted. create_item() (API, portal, email intake) is unchanged.
+		if ( ! self::current_user_can_use_internal_options() && ( in_array( $product, self::INTERNAL_PRODUCTS, true ) || in_array( $item_type, self::INTERNAL_ITEM_TYPES, true ) ) ) {
+			self::redirect_with_error( 'internal_option' );
 		}
 
 		$post_id = wp_insert_post(
