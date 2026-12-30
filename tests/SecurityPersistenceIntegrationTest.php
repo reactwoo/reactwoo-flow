@@ -3,6 +3,7 @@ use PHPUnit\Framework\TestCase;
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-persistence.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-flow-intake.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-api-event.php';
+require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-delivery-ingress.php';
 
 /**
  * Integration tests against a disposable CI MySQL database only.
@@ -41,7 +42,7 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 			if ( $this->pdo->inTransaction() ) {
 				$this->pdo->rollBack();
 			}
-			foreach ( array( 'reconciliation', 'outbox', 'history', 'checkpoint' ) as $suffix ) {
+			foreach ( array( 'nonce', 'reconciliation', 'outbox', 'history', 'checkpoint' ) as $suffix ) {
 				$this->pdo->exec( 'DROP TABLE IF EXISTS ' . $this->table( $suffix ) );
 			}
 		}
@@ -92,6 +93,71 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 			'source_revision' => 'native-policy.v1.1',
 			'projection' => $this->projection( $observed, $decision ),
 		), JSON_UNESCAPED_SLASHES );
+	}
+
+	public function test_delivery_nonce_claim_is_durable_unique_and_scoped(): void {
+		$proof = array( 'installation_id' => $this->api_scope()['portal_id'], 'nonce' => str_repeat( 'a', 32 ) );
+		$this->assertNull( RWF_Security_Delivery_Nonces::open( $this->pdo, $this->prefix ) );
+		$this->pdo->exec( RWF_Security_Delivery_Nonces::schema( $this->prefix ) );
+		$first = RWF_Security_Delivery_Nonces::open( $this->pdo, $this->prefix );
+		$other = RWF_Security_Delivery_Nonces::open( $this->connect(), $this->prefix );
+		$this->assertInstanceOf( RWF_Security_Delivery_Nonces::class, $first );
+		$this->assertInstanceOf( RWF_Security_Delivery_Nonces::class, $other );
+		$this->assertSame( 'claimed', $first->claim( $proof ) );
+		$this->assertSame( 'replayed', $other->claim( $proof ) );
+		$seconds = $this->pdo->query( 'SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),expires_at) FROM ' . $this->table( 'nonce' ) )->fetchColumn();
+		$this->assertGreaterThanOrEqual( 66, (int) $seconds );
+		$this->assertSame( 'claimed', $other->claim( array_merge( $proof, array( 'installation_id' => '4f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c' ) ) ) );
+		$this->assertSame( 'claimed', $first->claim( array_merge( $proof, array( 'nonce' => str_repeat( 'b', 32 ) ) ) ) );
+		$this->assertSame( 'invalid', $first->claim( array_merge( $proof, array( 'nonce' => str_repeat( 'A', 32 ) ) ) ) );
+		$this->assertCount( 3, $this->rows( 'nonce' ) );
+		$this->pdo->beginTransaction();
+		$this->assertSame( 'unavailable', $first->claim( array_merge( $proof, array( 'nonce' => str_repeat( 'c', 32 ) ) ) ) );
+		$this->pdo->rollBack();
+		$this->assertSame( 'replayed', $first->claim( $proof ) );
+		$this->pdo->exec( 'DROP TABLE ' . $this->table( 'nonce' ) );
+		$this->assertSame( 'unavailable', $other->claim( $proof ) );
+		$this->assertSame( 'unavailable', $other->claim( $proof ) );
+	}
+
+	public function test_delivery_nonce_store_refuses_nonunique_or_invalid_schema(): void {
+		$ddl = RWF_Security_Delivery_Nonces::schema( $this->prefix );
+		$this->pdo->exec( str_replace( 'PRIMARY KEY (installation_id,nonce)', 'KEY no_unique (installation_id,nonce)', $ddl ) );
+		$this->assertNull( RWF_Security_Delivery_Nonces::open( $this->pdo, $this->prefix ) );
+		$this->assertNull( RWF_Security_Delivery_Nonces::schema( 'bad-prefix!' ) );
+	}
+
+	public function test_delivery_ingress_authenticates_before_claim_and_never_commits_event(): void {
+		$this->pdo->exec( RWF_Security_Delivery_Nonces::schema( $this->prefix ) );
+		$nonce_store = RWF_Security_Delivery_Nonces::open( $this->pdo, $this->prefix );
+		$this->assertInstanceOf( RWF_Security_Delivery_Nonces::class, $nonce_store );
+		$wire = $this->api_wire();
+		$portal = $this->api_scope()['portal_id'];
+		$nonce = str_repeat( 'b', 32 );
+		$ts = '1798617600';
+		$key = str_repeat( chr( 0x42 ), 32 ); // public fixture
+		$route = RWF_Security_Delivery_Auth::ROUTE;
+		$headers = array( 'X-RW-Flow-Installation', $portal, 'X-RW-Flow-Timestamp', $ts, 'X-RW-Flow-Nonce', $nonce,
+			'X-RW-Flow-Signature', hash_hmac( 'sha256', implode( '|', array( RWF_Security_Delivery_Auth::REQUEST_DOMAIN,
+				'POST', $route, $portal, $ts, $nonce, hash( 'sha256', $wire ) ) ), $key ) );
+		$resolve = function ( $id ) use ( $portal, $key ) { return $id === $portal ? $key : null; };
+		$attempt = function ( $tls, $body, $h ) use ( $nonce_store, $route, $resolve ) {
+			return RWF_Security_Delivery_Ingress::verify_and_claim( $nonce_store, $tls, 'POST', $route, $body, $h, 1798617600000, $resolve );
+		};
+		$this->assertSame( array( 'result' => 'invalid' ), $attempt( false, $wire, $headers ) );
+		$this->assertSame( array( 'result' => 'invalid' ), $attempt( true, $wire . ' ', $headers ) );
+		$this->assertSame( array( 'result' => 'invalid' ), $attempt( true, $wire, array_merge( $headers, array( 'x-rw-flow-nonce', $nonce ) ) ) );
+		$this->assertSame( array( 'result' => 'invalid' ), $attempt( true, $wire, array_merge( $headers, array( 'X-Filler', str_repeat( 'x', 8192 ) ) ) ) );
+		$this->assertCount( 0, $this->rows( 'nonce' ) );
+		$verified = $attempt( true, $wire, $headers );
+		$this->assertSame( 'claimed', $verified['result'] );
+		$this->assertSame( hash( 'sha256', $wire ), $verified['proof']['payload_sha256'] );
+		$this->assertArrayNotHasKey( 'key', $verified['proof'] );
+		$this->assertSame( array( 'result' => 'replayed' ), $attempt( true, $wire, $headers ) );
+		$this->assertCount( 1, $this->rows( 'nonce' ) );
+		$this->assertCount( 0, $this->rows( 'history' ) );
+		$this->assertCount( 0, $this->rows( 'checkpoint' ) );
+		$this->assertCount( 0, $this->rows( 'outbox' ) );
 	}
 
 	public function test_api_wire_ack_exact_replay_expired_and_revision_order(): void {
