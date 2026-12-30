@@ -86,6 +86,8 @@ class RWF_CPT {
 			'documentation_request' => __( 'Documentation Request', 'reactwoo-flow' ),
 			'research_spike'        => __( 'Research Spike', 'reactwoo-flow' ),
 			'release_task'          => __( 'Release Task', 'reactwoo-flow' ),
+			'licence_issue'         => __( 'Licence & Billing Issue', 'reactwoo-flow' ),
+			'migration'             => __( 'Migration', 'reactwoo-flow' ),
 		);
 	}
 
@@ -107,6 +109,62 @@ class RWF_CPT {
 			'reactwoo_website'        => __( 'ReactWoo Website', 'reactwoo-flow' ),
 			'internal_infrastructure' => __( 'Internal Infrastructure', 'reactwoo-flow' ),
 			'managed_maintenance'     => __( 'Managed Maintenance', 'reactwoo-flow' ),
+			'geo_core'                => __( 'Geo Core', 'reactwoo-flow' ),
+			'geo_commerce'            => __( 'Geo Commerce', 'reactwoo-flow' ),
+			'geo_optimise'            => __( 'Geo Optimise', 'reactwoo-flow' ),
+			'decision_cloud'          => __( 'Decision Cloud', 'reactwoo-flow' ),
+			'atomic_free'             => __( 'Atomic Free', 'reactwoo-flow' ),
+			'atomic_pro'              => __( 'Atomic Pro', 'reactwoo-flow' ),
+			'ai_insights'             => __( 'AI Insights', 'reactwoo-flow' ),
+			'social_feed_linkedin'    => __( 'Social Feed for LinkedIn', 'reactwoo-flow' ),
+			'managed_hosting_domains' => __( 'Managed Hosting & Domains', 'reactwoo-flow' ),
+			'wordpress_support'       => __( 'WordPress Support', 'reactwoo-flow' ),
+		);
+	}
+
+	/**
+	 * Products offered to public customers on the front-end intake form, in display order (RG-113).
+	 *
+	 * Values are the public menu names. Existing registry keys are reused where the
+	 * product already exists (geocore_pro, whmcs_bridge, managed_maintenance); their
+	 * registry labels are unchanged for admin, API and integrations.
+	 *
+	 * @return array
+	 */
+	public static function get_public_intake_products() {
+		return array(
+			'geo_core'                => __( 'Geo Core', 'reactwoo-flow' ),
+			'geocore_pro'             => __( 'Geo Core Pro', 'reactwoo-flow' ),
+			'geo_commerce'            => __( 'Geo Commerce', 'reactwoo-flow' ),
+			'geo_optimise'            => __( 'Geo Optimise', 'reactwoo-flow' ),
+			'decision_cloud'          => __( 'Decision Cloud', 'reactwoo-flow' ),
+			'atomic_free'             => __( 'Atomic Free', 'reactwoo-flow' ),
+			'atomic_pro'              => __( 'Atomic Pro', 'reactwoo-flow' ),
+			'ai_insights'             => __( 'AI Insights', 'reactwoo-flow' ),
+			'social_feed_linkedin'    => __( 'Social Feed for LinkedIn', 'reactwoo-flow' ),
+			'google_reviews'          => __( 'Google Reviews', 'reactwoo-flow' ),
+			'whmcs_bridge'            => __( 'WHMCS CPT Bridge', 'reactwoo-flow' ),
+			'managed_maintenance'     => __( 'WordPress Maintenance', 'reactwoo-flow' ),
+			'managed_hosting_domains' => __( 'Managed Hosting & Domains', 'reactwoo-flow' ),
+			'wordpress_support'       => __( 'WordPress Support', 'reactwoo-flow' ),
+		);
+	}
+
+	/**
+	 * Request types offered to public customers on the front-end intake form, in display order (RG-113).
+	 *
+	 * @return array
+	 */
+	public static function get_public_intake_item_types() {
+		$types = self::get_item_types();
+
+		return array(
+			'support_ticket'  => $types['support_ticket'],
+			'bug_report'      => $types['bug_report'],
+			'licence_issue'   => $types['licence_issue'],
+			'migration'       => $types['migration'],
+			'feature_request' => $types['feature_request'],
+			'security_issue'  => $types['security_issue'],
 		);
 	}
 

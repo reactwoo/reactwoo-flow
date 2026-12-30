@@ -174,6 +174,9 @@ if ( ! function_exists( 'current_user_can' ) ) {
 
 if ( ! function_exists( 'wp_get_current_user' ) ) {
 	function wp_get_current_user() {
+		if ( isset( $GLOBALS['rwf_test_current_user'] ) && $GLOBALS['rwf_test_current_user'] instanceof WP_User ) {
+			return $GLOBALS['rwf_test_current_user'];
+		}
 		return new WP_User();
 	}
 }
@@ -346,7 +349,11 @@ if ( ! function_exists( 'home_url' ) ) {
 	}
 }
 if ( ! function_exists( 'add_query_arg' ) ) {
-	function add_query_arg( $args, $url ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+	function add_query_arg( $args, $url = '', $url2 = null ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		if ( null !== $url2 ) {
+			$args = array( $args => $url );
+			$url  = $url2;
+		}
 		return $url . '?' . http_build_query( $args );
 	}
 }

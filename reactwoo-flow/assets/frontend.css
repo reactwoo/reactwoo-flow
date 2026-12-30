@@ -72,3 +72,26 @@
 	font-size: 12px;
 	font-weight: 400;
 }
+
+.rwf-intake-details {
+	border: 1px solid #dcdcde;
+	border-radius: 6px;
+	margin: 4px 0 20px;
+	padding: 0 16px;
+}
+
+.rwf-intake-details > summary {
+	cursor: pointer;
+	font-weight: 600;
+	padding: 14px 0;
+}
+
+.rwf-intake-details[open] > summary {
+	border-bottom: 1px solid #dcdcde;
+	margin-bottom: 16px;
+}
+
+.rwf-intake-details > summary:focus-visible {
+	outline: 2px solid #2271b1;
+	outline-offset: 2px;
+}
