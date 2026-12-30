@@ -25,7 +25,7 @@ final class RWF_Security_Flow_Intake {
 	}
 
 	/**
-	 * Only the two implemented installation controls can create new work
+	 * Only the three implemented native controls can create new work
 	 * here. Content is fixed, redacted and does not imply exploitation.
 	 * No arbitrary titles, descriptions, priority, URLs or logs are accepted.
 	 */
@@ -35,6 +35,10 @@ final class RWF_Security_Flow_Intake {
 			'wp.debug_display_policy' => array(
 				'Review WordPress debug display',
 				'The effective WordPress debug-display policy is not recommended. Review the configuration and disable public debug display if appropriate; retain protected logging if required. This finding does not prove that errors or sensitive information were exposed. Verify the effective policy after any approved change.',
+			),
+			'wp.admin_https_policy' => array(
+				'Review WordPress administrator HTTPS policy',
+				'The observed WordPress configuration does not enforce HTTPS for administration. Verify TLS and trusted proxy behaviour before enabling the recommended administrator HTTPS policy. This finding does not prove that credentials or traffic were exposed. Recheck effective access after any approved change.',
 			),
 			'wp.file_edit_policy' => array(
 				'Review WordPress dashboard file editing',
@@ -147,7 +151,7 @@ final class RWF_Security_Flow_Intake {
 	}
 
 	/**
-	 * Execute ONLY a leased ensure_item for the two singleton controls.
+	 * Execute ONLY a leased ensure_item for the three singleton controls.
 	 * The trusted caller supplies a freshly verified local scope and the
 	 * claim from the store. No customer endpoints should call this.
 	 * A separate non-expiring create guard deliberately survives uncertain

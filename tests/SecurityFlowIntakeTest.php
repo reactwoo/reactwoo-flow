@@ -1,6 +1,7 @@
 <?php
 use PHPUnit\Framework\TestCase;
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-flow-intake.php';
+require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-api-event.php';
 
 final class SecurityFlowIntakeTest extends TestCase {
 	protected function setUp(): void {
@@ -25,9 +26,44 @@ final class SecurityFlowIntakeTest extends TestCase {
 		$this->assertStringContainsString( 'does not prove', $args['description'] );
 		$this->assertSame( RWF_Security_Finding::dedupe_key( 'portal-a', 42, 'wp.debug_display_policy' ), $args['dedupe_key'] );
 		$this->assertNull( RWF_Security_Flow_Intake::control_args( $scope, 'wp.component_advisory' ) );
+		$https = RWF_Security_Flow_Intake::control_args( $scope, 'wp.admin_https_policy' );
+		$this->assertSame( 'low', $https['priority'] );
+		$this->assertFalse( $https['notify'] );
+		$this->assertStringContainsString( 'does not prove', $https['description'] );
 		$this->assertNull( RWF_Security_Flow_Intake::control_args( array_merge( $scope, array( 'customer_user_id' => '9' ) ), 'wp.file_edit_policy' ) );
 		$this->assertNotSame( $args['dedupe_key'], RWF_Security_Flow_Intake::control_args( array_merge( $scope, array( 'portal_id' => 'portal-b' ) ), 'wp.debug_display_policy' )['dedupe_key'] );
 	}
+
+	public function test_api_wire_rejects_tampering_and_unapproved_actions(): void {
+		$id = '3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c';
+		$e = array(
+			'schema' => 'security.flow-finding/v1',
+			'event_id' => hash( 'sha256', 'security.flow-finding/v1|' . $id . '|42|wp.debug_display_policy|1' ),
+			'installation_id' => $id,
+			'portal_site_id' => 42,
+			'finding_id' => 'wp.debug_display_policy',
+			'finding_revision' => 1,
+			'previous_revision' => 0,
+			'expected_observed_at_ms' => null,
+			'source_revision' => 'native-policy.v1.1',
+			'projection' => array( 'accepted' => true, 'decision' => 'open', 'checkpoint' => array(
+				'state' => 'open', 'lastObservedAt' => 1000, 'validUntil' => 60000, 'reviewRequired' => false,
+			) ),
+		);
+		$wire = json_encode( $e, JSON_UNESCAPED_SLASHES );
+		$this->assertSame( $e, RWF_Security_API_Event::parse( $wire ) );
+		$this->assertNull( RWF_Security_API_Event::parse( $wire . ' ' ) );
+		$this->assertNull( RWF_Security_API_Event::parse( '{"schema":"security.flow-finding/v1",' . substr( $wire, 1 ) ) );
+		foreach ( array( 'portal_site_id' => '42', 'finding_revision' => 2, 'previous_revision' => 1, 'event_id' => str_repeat( 'f', 64 ), 'verified' => true, 'finding_id' => 'wp.component_advisory' ) as $key => $value ) {
+			$this->assertNull( RWF_Security_API_Event::parse( json_encode( array_merge( $e, array( $key => $value ) ), JSON_UNESCAPED_SLASHES ) ), $key );
+		}
+		$e['projection']['decision'] = 'resolve';
+		$this->assertNull( RWF_Security_API_Event::parse( json_encode( $e, JSON_UNESCAPED_SLASHES ) ) );
+		$e['projection']['decision'] = 'open';
+		$e['projection']['accepted'] = false;
+		$this->assertNull( RWF_Security_API_Event::parse( json_encode( $e, JSON_UNESCAPED_SLASHES ) ) );
+	}
+
 	public function test_legacy_key_and_exact_ownership_candidate_only(): void {
 		$scope = $this->scope();
 		$vendor = '0f20a3d4-1111-2222-3333-123456789abc';

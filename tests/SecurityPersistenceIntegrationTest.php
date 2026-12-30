@@ -2,6 +2,7 @@
 use PHPUnit\Framework\TestCase;
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-persistence.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-flow-intake.php';
+require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-api-event.php';
 
 /**
  * Integration tests against a disposable CI MySQL database only.
@@ -69,6 +70,69 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 
 	private function rows( $suffix ) {
 		return $this->pdo->query( 'SELECT * FROM ' . $this->table( $suffix ) )->fetchAll( PDO::FETCH_ASSOC );
+	}
+
+
+	private function api_scope( $site = 42 ) {
+		return array( 'portal_id' => '3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c', 'site_id' => $site, 'customer_user_id' => 9, 'subscription_id' => 17 );
+	}
+
+	private function api_wire( $revision = 1, $observed = 1000, $previous = null, $site = 42, $decision = 'open' ) {
+		$scope = $this->api_scope( $site );
+		$finding = 'wp.admin_https_policy';
+		return json_encode( array(
+			'schema' => RWF_Security_API_Event::SCHEMA,
+			'event_id' => hash( 'sha256', implode( '|', array( RWF_Security_API_Event::SCHEMA, $scope['portal_id'], $site, $finding, $revision ) ) ),
+			'installation_id' => $scope['portal_id'],
+			'portal_site_id' => $site,
+			'finding_id' => $finding,
+			'finding_revision' => $revision,
+			'previous_revision' => $revision - 1,
+			'expected_observed_at_ms' => $previous,
+			'source_revision' => 'native-policy.v1.1',
+			'projection' => $this->projection( $observed, $decision ),
+		), JSON_UNESCAPED_SLASHES );
+	}
+
+	public function test_api_wire_ack_exact_replay_expired_and_revision_order(): void {
+		$wire = $this->api_wire();
+		$scope = $this->api_scope();
+		$first = RWF_Security_API_Event::accept( $this->store, $wire, $scope, null, 5000 );
+		$this->assertSame( 'accepted', $first['result'] );
+		$this->assertSame( array(
+			'schema' => RWF_Security_API_Event::ACK_SCHEMA,
+			'event_id' => RWF_Security_API_Event::parse( $wire )['event_id'],
+			'payload_sha256' => hash( 'sha256', $wire ),
+			'outcome' => 'accepted',
+		), $first['ack'] );
+		$replay = RWF_Security_API_Event::accept( $this->store, $wire, $scope, null, 60001 );
+		$this->assertSame( array_merge( $first['ack'], array( 'outcome' => 'replay' ) ), $replay['ack'] );
+		$this->assertSame( 'checkpoint_changed', RWF_Security_API_Event::accept( $this->store, $this->api_wire( 3, 3000, 1000 ), $scope, null, 5000 )['result'] );
+		$this->assertSame( 'expired_evidence', RWF_Security_API_Event::accept( $this->store, $this->api_wire( 2, 2000, 1000 ), $scope, null, 60001 )['result'] );
+		$this->assertSame( 'conflict', RWF_Security_API_Event::accept( $this->store, $this->api_wire( 1, 1000, null, 42, 'review' ), $scope, null, 5000 )['result'] );
+		$this->assertSame( 'scope_mismatch', RWF_Security_API_Event::accept( $this->store, $wire, $this->api_scope( 43 ), null, 5000 )['result'] );
+		$this->assertCount( 1, $this->rows( 'history' ) );
+		$this->assertCount( 1, $this->rows( 'outbox' ) );
+		$this->assertSame( 'ensure_item', $this->rows( 'outbox' )[0]['action'] );
+		$this->assertSame( 'accepted', RWF_Security_API_Event::accept( $this->store, $this->api_wire( 2, 2000, 1000, 42, 'review' ), $scope, null, 5000 )['result'] );
+		$this->assertSame( 'accepted', RWF_Security_API_Event::accept( $this->store, $this->api_wire( 1, 1000, null, 43 ), $this->api_scope( 43 ), null, 5000 )['result'] );
+		$this->assertCount( 3, $this->rows( 'history' ) );
+		$this->assertCount( 2, $this->rows( 'checkpoint' ) );
+		$this->assertCount( 3, $this->rows( 'outbox' ) );
+	}
+
+	public function test_api_wire_no_ack_on_rollback_and_exact_retry_after_reconnect(): void {
+		$wire = $this->api_wire();
+		$trigger = $this->prefix . 'fail_api_write';
+		$this->pdo->exec( 'CREATE TRIGGER ' . $trigger . ' BEFORE INSERT ON ' . $this->table( 'outbox' ) . " FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test rollback'" );
+		$this->assertSame( array( 'result' => 'storage_error' ), RWF_Security_API_Event::accept( $this->store, $wire, $this->api_scope(), null, 5000 ) );
+		$this->assertCount( 0, $this->rows( 'history' ) );
+		$this->assertCount( 0, $this->rows( 'checkpoint' ) );
+		$this->pdo->exec( 'DROP TRIGGER ' . $trigger );
+		$this->store = RWF_Security_Persistence::open( $this->connect(), $this->prefix );
+		$this->assertSame( 'accepted', RWF_Security_API_Event::accept( $this->store, $wire, $this->api_scope(), null, 5000 )['result'] );
+		$this->assertSame( 'replay', RWF_Security_API_Event::accept( $this->store, $wire, $this->api_scope(), null, 5000 )['result'] );
+		$this->assertCount( 1, $this->rows( 'outbox' ) );
 	}
 
 	public function test_atomic_acceptance_replay_conflict_and_scope_isolation(): void {

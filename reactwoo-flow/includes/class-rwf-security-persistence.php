@@ -87,8 +87,10 @@ final class RWF_Security_Persistence {
 	 * $linked_item is null or an ownership-verified snapshot {id,status}.
 	 * The delivery worker must recheck item state before any side effect.
 	 * Return only a bounded result code, never PDO exception/SQL details.
+	 * Optional API event metadata is trusted internal input only, carrying
+	 * source predecessor revision and exact wire digest; no external route.
 	 */
-	public function accept( $portal_id, $site_id, $finding_id, $projection, $source_revision, $expected_observed_at, $linked_item, $now ) {
+	public function accept( $portal_id, $site_id, $finding_id, $projection, $source_revision, $expected_observed_at, $linked_item, $now, $api_event = null ) {
 		if ( ! $this->usable ) {
 			return 'storage_unavailable';
 		}
@@ -97,8 +99,22 @@ final class RWF_Security_Persistence {
 			( null !== $linked_item && ( ! is_array( $linked_item ) || ! is_int( $linked_item['id'] ?? null ) || $linked_item['id'] <= 0 || ! is_string( $linked_item['status'] ?? null ) ) ) ) {
 			return 'invalid';
 		}
+		// The dormant API event adapter validates the signed wire contract
+		// and supplies its exact digest and predecessor. Permit structural
+		// planning at the last valid instant only to look up a committed
+		// replay. Freshness is checked again under lock before any new write.
+		$plan_now = $now;
+		if ( null !== $api_event ) {
+			if ( ! is_array( $api_event ) || ! is_int( $now ) || $now < 0 ||
+				! is_int( $api_event['previous_revision'] ?? null ) || $api_event['previous_revision'] < 0 || $api_event['previous_revision'] >= 9007199254740991 ||
+				! is_string( $api_event['payload_sha256'] ?? null ) || ! preg_match( '/\A[a-f0-9]{64}\z/', $api_event['payload_sha256'] ) ||
+				! is_int( $projection['checkpoint']['validUntil'] ?? null ) || $projection['checkpoint']['validUntil'] <= 0 ) {
+				return 'invalid';
+			}
+			$plan_now = min( $now, $projection['checkpoint']['validUntil'] - 1 );
+		}
 		$status = $linked_item['status'] ?? null;
-		$plan = RWF_Security_Finding::plan_workflow_update( $portal_id, $site_id, $finding_id, $projection, null, $status, $now );
+		$plan = RWF_Security_Finding::plan_workflow_update( $portal_id, $site_id, $finding_id, $projection, null, $status, $plan_now );
 		if ( null === $plan ) {
 			return 'invalid';
 		}
@@ -109,7 +125,7 @@ final class RWF_Security_Persistence {
 		$review = $plan['review_required'] ? 1 : 0;
 		// Digest only canonical redacted evidence fields, not item state,
 		// request metadata, secrets or an entire upstream payload.
-		$digest = hash( 'sha256', json_encode( array( $key, $observed, $valid, $plan['decision'], $plan['finding_state'], $review, $source_revision ) ) );
+		$digest = null === $api_event ? hash( 'sha256', json_encode( array( $key, $observed, $valid, $plan['decision'], $plan['finding_state'], $review, $source_revision ) ) ) : $api_event['payload_sha256'];
 		$c = $this->table( 'checkpoint' );
 		$h = $this->table( 'history' );
 		$o = $this->table( 'outbox' );
@@ -130,6 +146,12 @@ final class RWF_Security_Persistence {
 			$prior = $this->execute( "SELECT payload_digest FROM {$h} WHERE finding_key=? AND observed_at_ms=? FOR UPDATE", array( $key, $observed ) )->fetchColumn();
 			if ( false !== $prior ) {
 				return $this->abort( hash_equals( (string) $prior, $digest ) ? 'replay' : 'conflict' );
+			}
+			if ( null !== $api_event && ( $observed > $now || $valid <= $now ) ) {
+				return $this->abort( 'expired_evidence' );
+			}
+			if ( null !== $api_event && (string) $row['revision'] !== (string) $api_event['previous_revision'] ) {
+				return $this->abort( 'checkpoint_changed' );
 			}
 			$last = null === $row['observed_at_ms'] ? null : (int) $row['observed_at_ms'];
 			if ( null !== $last && $observed <= $last ) {
