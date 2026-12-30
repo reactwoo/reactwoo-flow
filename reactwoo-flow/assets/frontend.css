@@ -95,3 +95,7 @@
 	outline: 2px solid #2271b1;
 	outline-offset: 2px;
 }
+
+.rwf-intake-turnstile {
+	margin: 0 0 16px;
+}
