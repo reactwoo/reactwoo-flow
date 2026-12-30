@@ -58,8 +58,15 @@ class RWF_Intake {
 		$error     = isset( $_GET['rwf_intake_error'] ) ? sanitize_key( wp_unslash( $_GET['rwf_intake_error'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
 		$show_internal = self::current_user_can_use_internal_options();
-		$products      = self::filter_internal_options( RWF_CPT::get_products(), self::INTERNAL_PRODUCTS, $show_internal );
-		$item_types    = self::filter_internal_options( RWF_CPT::get_item_types(), self::INTERNAL_ITEM_TYPES, $show_internal );
+		if ( $show_internal ) {
+			// Staff see every registered product and request type, as before.
+			$products   = RWF_CPT::get_products();
+			$item_types = RWF_CPT::get_item_types();
+		} else {
+			// Public customers see only the approved public allowlists, in the approved order.
+			$products   = RWF_CPT::get_public_intake_products();
+			$item_types = RWF_CPT::get_public_intake_item_types();
+		}
 
 		$selected_product   = self::posted_value( 'rwf_product', sanitize_key( (string) $atts['product'] ) );
 		$selected_item_type = self::posted_value( 'rwf_item_type', sanitize_key( (string) $atts['item_type'] ) );
@@ -253,16 +260,6 @@ class RWF_Intake {
 	}
 
 	/**
-	 * Products hidden from public/non-staff visitors on the front-end intake form.
-	 */
-	const INTERNAL_PRODUCTS = array( 'internal_infrastructure' );
-
-	/**
-	 * Item types hidden from public/non-staff visitors on the front-end intake form.
-	 */
-	const INTERNAL_ITEM_TYPES = array( 'release_task', 'technical_debt', 'research_spike' );
-
-	/**
 	 * Optional diagnostic and attachment fields grouped in the collapsible panel.
 	 */
 	const OPTIONAL_FIELDS = array(
@@ -298,26 +295,6 @@ class RWF_Intake {
 		 * @param bool $can Whether the visitor is Flow staff.
 		 */
 		return (bool) apply_filters( 'rwf_intake_show_internal_options', $can );
-	}
-
-	/**
-	 * Remove internal-only options unless the visitor may use them.
-	 *
-	 * @param array $options       Option key => label.
-	 * @param array $internal_keys Keys hidden from public visitors.
-	 * @param bool  $show_internal Whether to keep internal options.
-	 * @return array
-	 */
-	private static function filter_internal_options( $options, $internal_keys, $show_internal ) {
-		if ( $show_internal ) {
-			return $options;
-		}
-
-		foreach ( $internal_keys as $key ) {
-			unset( $options[ $key ] );
-		}
-
-		return $options;
 	}
 
 	/**
@@ -380,7 +357,7 @@ class RWF_Intake {
 
 		// Internal-only options are hidden from public/non-staff visitors; reject a forged POST too.
 		// Only this front-end form handler is restricted. create_item() (API, portal, email intake) is unchanged.
-		if ( ! self::current_user_can_use_internal_options() && ( in_array( $product, self::INTERNAL_PRODUCTS, true ) || in_array( $item_type, self::INTERNAL_ITEM_TYPES, true ) ) ) {
+		if ( ! self::current_user_can_use_internal_options() && ( ! isset( RWF_CPT::get_public_intake_products()[ $product ] ) || ! isset( RWF_CPT::get_public_intake_item_types()[ $item_type ] ) ) ) {
 			self::redirect_with_error( 'internal_option' );
 		}
 

@@ -166,6 +166,18 @@ class IntakeFormUxTest extends TestCase {
 		return $opts[1];
 	}
 
+	private function option_labels( $html, $select_name ) {
+		$this->assertSame( 1, preg_match( '/<select name="' . preg_quote( $select_name, '/' ) . '"[^>]*>(.*?)<\/select>/s', $html, $m ) );
+		preg_match_all( '/<option value="[^"]*"[^>]*>(.*?)<\/option>/s', $m[1], $opts );
+		return array_map( function ( $label ) { return html_entity_decode( trim( $label ), ENT_QUOTES, 'UTF-8' ); }, $opts[1] );
+	}
+
+	private function selected_option( $html, $select_name ) {
+		$this->assertSame( 1, preg_match( '/<select name="' . preg_quote( $select_name, '/' ) . '"[^>]*>(.*?)<\/select>/s', $html, $m ) );
+		preg_match_all( '/<option value="([^"]*)"[^>]*selected/', $m[1], $opts );
+		return $opts[1];
+	}
+
 	private function details_inner( $html ) {
 		$this->assertSame( 1, preg_match( '/<details\b[^>]*>(.*)<\/details>/s', $html, $m ), 'details panel missing' );
 		return $m[1];
@@ -299,19 +311,6 @@ class IntakeFormUxTest extends TestCase {
 		$this->assertNotContains( 'release_task', $this->option_values( $html, 'rwf_item_type' ) );
 	}
 
-	public function test_customer_facing_options_are_kept_for_public_visitors() {
-		$html = $this->render();
-		$products = $this->option_values( $html, 'rwf_product' );
-		foreach ( array_diff( array_keys( RWF_CPT::get_products() ), array( 'internal_infrastructure' ) ) as $key ) {
-			$this->assertContains( $key, $products );
-		}
-		$types = $this->option_values( $html, 'rwf_item_type' );
-		foreach ( array_diff( array_keys( RWF_CPT::get_item_types() ), array( 'release_task', 'technical_debt', 'research_spike' ) ) as $key ) {
-			$this->assertContains( $key, $types );
-		}
-		$this->assertContains( 'support_ticket', $types );
-		$this->assertContains( 'security_issue', $types );
-	}
 
 	public function test_flow_staff_still_see_internal_options() {
 		$this->staff();
@@ -442,5 +441,296 @@ class IntakeFormUxTest extends TestCase {
 		$html = $this->render();
 		$this->assertSame( '', $this->input_value( $html, 'rwf_reporter' ) );
 		$this->assertSame( '', $this->input_value( $html, 'rwf_customer_email' ) );
+	}
+
+	/* ---------- 4. Public allowlists (Paul, 30 Dec 2026 15:53 SAST) ---------- */
+
+	private function public_products() {
+		return array(
+			'geo_core'                => 'Geo Core',
+			'geocore_pro'             => 'Geo Core Pro',
+			'geo_commerce'            => 'Geo Commerce',
+			'geo_optimise'            => 'Geo Optimise',
+			'decision_cloud'          => 'Decision Cloud',
+			'atomic_free'             => 'Atomic Free',
+			'atomic_pro'              => 'Atomic Pro',
+			'ai_insights'             => 'AI Insights',
+			'social_feed_linkedin'    => 'Social Feed for LinkedIn',
+			'google_reviews'          => 'Google Reviews',
+			'whmcs_bridge'            => 'WHMCS CPT Bridge',
+			'managed_maintenance'     => 'WordPress Maintenance',
+			'managed_hosting_domains' => 'Managed Hosting & Domains',
+			'wordpress_support'       => 'WordPress Support',
+		);
+	}
+
+	private function public_item_types() {
+		return array(
+			'support_ticket'  => 'Support Ticket',
+			'bug_report'      => 'Bug Report',
+			'licence_issue'   => 'Licence & Billing Issue',
+			'migration'       => 'Migration',
+			'feature_request' => 'Feature Request',
+			'security_issue'  => 'Security Issue',
+		);
+	}
+
+	private function hidden_products() {
+		return array( 'reactwoo_core', 'wooaliai', 'licensing_platform', 'api_platform', 'customer_portal', 'reactwoo_website', 'internal_infrastructure' );
+	}
+
+	private function hidden_item_types() {
+		return array( 'idea', 'ux_ui_issue', 'documentation_request', 'technical_debt', 'research_spike', 'release_task' );
+	}
+
+	public function test_registry_keeps_existing_keys_and_labels_and_adds_new_ones() {
+		$products = RWF_CPT::get_products();
+		$existing = array(
+			'reactwoo_core'           => 'ReactWoo Core',
+			'wooaliai'                => 'WooAliAI',
+			'geocore_pro'             => 'GeoCore Pro',
+			'google_reviews'          => 'Google Reviews',
+			'whmcs_bridge'            => 'WHMCS Bridge',
+			'licensing_platform'      => 'Licensing Platform',
+			'api_platform'            => 'API Platform',
+			'customer_portal'         => 'Customer Portal',
+			'reactwoo_website'        => 'ReactWoo Website',
+			'internal_infrastructure' => 'Internal Infrastructure',
+			'managed_maintenance'     => 'Managed Maintenance',
+		);
+		foreach ( $existing as $key => $label ) {
+			$this->assertArrayHasKey( $key, $products );
+			$this->assertSame( $label, $products[ $key ], "registry label for $key changed" );
+		}
+		$this->assertSame( array_keys( $existing ), array_slice( array_keys( $products ), 0, count( $existing ) ), 'existing product order changed' );
+		foreach ( array_keys( $this->public_products() ) as $key ) {
+			$this->assertArrayHasKey( $key, $products, "public product $key missing from registry" );
+		}
+		$this->assertCount( 21, $products );
+
+		$types = RWF_CPT::get_item_types();
+		$existing_types = array(
+			'idea'                  => 'Idea',
+			'feature_request'       => 'Feature Request',
+			'bug_report'            => 'Bug Report',
+			'support_ticket'        => 'Support Ticket',
+			'ux_ui_issue'           => 'UX/UI Issue',
+			'technical_debt'        => 'Technical Debt',
+			'security_issue'        => 'Security Issue',
+			'documentation_request' => 'Documentation Request',
+			'research_spike'        => 'Research Spike',
+			'release_task'          => 'Release Task',
+		);
+		foreach ( $existing_types as $key => $label ) {
+			$this->assertArrayHasKey( $key, $types );
+			$this->assertSame( $label, $types[ $key ] );
+		}
+		$this->assertSame( array_keys( $existing_types ), array_slice( array_keys( $types ), 0, count( $existing_types ) ) );
+		$this->assertSame( 'Licence & Billing Issue', $types['licence_issue'] );
+		$this->assertSame( 'Migration', $types['migration'] );
+		$this->assertCount( 12, $types );
+	}
+
+	public function test_public_allowlists_partition_the_registries() {
+		$this->assertSame( $this->public_products(), RWF_CPT::get_public_intake_products() );
+		$this->assertSame( $this->public_item_types(), RWF_CPT::get_public_intake_item_types() );
+		$this->assertEqualsCanonicalizing(
+			array_keys( RWF_CPT::get_products() ),
+			array_merge( array_keys( $this->public_products() ), $this->hidden_products() )
+		);
+		$this->assertEqualsCanonicalizing(
+			array_keys( RWF_CPT::get_item_types() ),
+			array_merge( array_keys( $this->public_item_types() ), $this->hidden_item_types() )
+		);
+	}
+
+	public function test_non_staff_see_exact_public_products_in_order_with_menu_names() {
+		foreach ( array( false, true ) as $logged_in ) {
+			if ( $logged_in ) {
+				$this->login();
+			}
+			$html   = $this->render();
+			$values = $this->option_values( $html, 'rwf_product' );
+			$this->assertSame( '', $values[0], 'placeholder stays first' );
+			$this->assertSame( array_keys( $this->public_products() ), array_slice( $values, 1 ) );
+			$this->assertSame( array_merge( array( 'Select product' ), array_values( $this->public_products() ) ), $this->option_labels( $html, 'rwf_product' ) );
+			foreach ( $this->hidden_products() as $hidden ) {
+				$this->assertNotContains( $hidden, $values );
+			}
+		}
+	}
+
+	public function test_non_staff_see_exact_public_request_types_in_order_with_support_ticket_default() {
+		$html = $this->render();
+		$this->assertSame( array_keys( $this->public_item_types() ), $this->option_values( $html, 'rwf_item_type' ) );
+		$this->assertSame( array_values( $this->public_item_types() ), $this->option_labels( $html, 'rwf_item_type' ) );
+		$this->assertSame( array( 'support_ticket' ), $this->selected_option( $html, 'rwf_item_type' ) );
+		foreach ( $this->hidden_item_types() as $hidden ) {
+			$this->assertNotContains( $hidden, $this->option_values( $html, 'rwf_item_type' ) );
+		}
+	}
+
+	public function test_staff_see_every_registered_product_and_type_with_registry_labels() {
+		$this->staff();
+		$html = $this->render();
+		$this->assertSame( array_keys( RWF_CPT::get_products() ), array_slice( $this->option_values( $html, 'rwf_product' ), 1 ) );
+		$this->assertSame( array_keys( RWF_CPT::get_item_types() ), $this->option_values( $html, 'rwf_item_type' ) );
+		$labels = $this->option_labels( $html, 'rwf_product' );
+		$this->assertContains( 'GeoCore Pro', $labels );
+		$this->assertContains( 'WHMCS Bridge', $labels );
+		$this->assertContains( 'Managed Maintenance', $labels );
+		foreach ( array_merge( $this->hidden_products(), array_keys( $this->public_products() ) ) as $key ) {
+			$this->assertContains( $key, $this->option_values( $html, 'rwf_product' ) );
+		}
+		foreach ( array_merge( $this->hidden_item_types(), array_keys( $this->public_item_types() ) ) as $key ) {
+			$this->assertContains( $key, $this->option_values( $html, 'rwf_item_type' ) );
+		}
+	}
+
+	public function public_product_provider() {
+		$out = array();
+		foreach ( array_keys( $this->public_products() ) as $key ) {
+			$out[ $key ] = array( $key );
+		}
+		return $out;
+	}
+
+	public function public_item_type_provider() {
+		$out = array();
+		foreach ( array_keys( $this->public_item_types() ) as $key ) {
+			$out[ $key ] = array( $key );
+		}
+		return $out;
+	}
+
+	public function hidden_product_provider() {
+		$out = array();
+		foreach ( $this->hidden_products() as $key ) {
+			$out[ $key ] = array( $key );
+		}
+		return $out;
+	}
+
+	public function hidden_item_type_provider() {
+		$out = array();
+		foreach ( $this->hidden_item_types() as $key ) {
+			$out[ $key ] = array( $key );
+		}
+		return $out;
+	}
+
+	/**
+	 * @dataProvider public_product_provider
+	 */
+	public function test_non_staff_can_submit_every_public_product( $product ) {
+		$redirect = $this->submit( $this->valid_post( array( 'rwf_product' => $product ) ) );
+		$this->assertStringContainsString( 'rwf_intake_submitted=1', $redirect );
+		$id = max( array_keys( $GLOBALS['rwf_test_posts'] ) );
+		$this->assertSame( $product, RWF_CPT::get_meta( $id, 'product' ) );
+	}
+
+	/**
+	 * @dataProvider public_item_type_provider
+	 */
+	public function test_non_staff_can_submit_every_public_request_type( $type ) {
+		$redirect = $this->submit( $this->valid_post( array( 'rwf_item_type' => $type ) ) );
+		$this->assertStringContainsString( 'rwf_intake_submitted=1', $redirect );
+		$id = max( array_keys( $GLOBALS['rwf_test_posts'] ) );
+		$this->assertSame( $type, RWF_CPT::get_meta( $id, 'item_type' ) );
+	}
+
+	/**
+	 * @dataProvider hidden_product_provider
+	 */
+	public function test_non_staff_cannot_submit_any_hidden_product( $product ) {
+		$before   = count( $GLOBALS['rwf_test_posts'] );
+		$redirect = $this->submit( $this->valid_post( array( 'rwf_product' => $product ) ) );
+		$this->assertStringContainsString( 'rwf_intake_error=internal_option', $redirect );
+		$this->assertCount( $before, $GLOBALS['rwf_test_posts'] );
+	}
+
+	/**
+	 * @dataProvider hidden_item_type_provider
+	 */
+	public function test_non_staff_cannot_submit_any_hidden_request_type( $type ) {
+		$this->login();
+		$before   = count( $GLOBALS['rwf_test_posts'] );
+		$redirect = $this->submit( $this->valid_post( array( 'rwf_item_type' => $type ) ) );
+		$this->assertStringContainsString( 'rwf_intake_error=internal_option', $redirect );
+		$this->assertCount( $before, $GLOBALS['rwf_test_posts'] );
+	}
+
+	/**
+	 * @dataProvider hidden_product_provider
+	 */
+	public function test_staff_can_submit_every_hidden_product_from_form( $product ) {
+		$this->staff();
+		$redirect = $this->submit( $this->valid_post( array( 'rwf_product' => $product ) ) );
+		$this->assertStringContainsString( 'rwf_intake_submitted=1', $redirect );
+		$id = max( array_keys( $GLOBALS['rwf_test_posts'] ) );
+		$this->assertSame( $product, RWF_CPT::get_meta( $id, 'product' ) );
+	}
+
+	/**
+	 * @dataProvider hidden_item_type_provider
+	 */
+	public function test_staff_can_submit_every_hidden_request_type_from_form( $type ) {
+		$this->staff();
+		$redirect = $this->submit( $this->valid_post( array( 'rwf_item_type' => $type ) ) );
+		$this->assertStringContainsString( 'rwf_intake_submitted=1', $redirect );
+		$id = max( array_keys( $GLOBALS['rwf_test_posts'] ) );
+		$this->assertSame( $type, RWF_CPT::get_meta( $id, 'item_type' ) );
+	}
+
+	/**
+	 * @dataProvider hidden_product_provider
+	 */
+	public function test_create_item_still_accepts_every_hidden_product( $product ) {
+		$result = RWF_Intake::create_item(
+			array(
+				'title'       => 'Internal product item',
+				'description' => 'Created by trusted server-side code.',
+				'source'      => 'developer_note',
+				'product'     => $product,
+				'notify'      => false,
+			)
+		);
+		$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_code() : '' );
+		$this->assertSame( $product, RWF_CPT::get_meta( $result['item_id'], 'product' ) );
+	}
+
+	/**
+	 * @dataProvider hidden_item_type_provider
+	 */
+	public function test_create_item_still_accepts_every_hidden_request_type( $type ) {
+		$result = RWF_Intake::create_item(
+			array(
+				'title'       => 'Internal type item',
+				'description' => 'Created by email intake.',
+				'source'      => 'support_email',
+				'category'    => 'question',
+				'item_type'   => $type,
+				'notify'      => false,
+			)
+		);
+		$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_code() : '' );
+		$this->assertSame( $type, RWF_CPT::get_meta( $result['item_id'], 'item_type' ) );
+	}
+
+	public function test_create_item_accepts_new_public_keys_too() {
+		$result = RWF_Intake::create_item(
+			array(
+				'title'       => 'Licence renewal failed',
+				'description' => 'Portal request.',
+				'source'      => 'customer_portal',
+				'category'    => 'question',
+				'product'     => 'decision_cloud',
+				'item_type'   => 'licence_issue',
+				'notify'      => false,
+			)
+		);
+		$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_code() : '' );
+		$this->assertSame( 'decision_cloud', RWF_CPT::get_meta( $result['item_id'], 'product' ) );
+		$this->assertSame( 'licence_issue', RWF_CPT::get_meta( $result['item_id'], 'item_type' ) );
 	}
 }
