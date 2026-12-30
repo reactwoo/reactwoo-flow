@@ -12,6 +12,21 @@
 
 ---
 
+## v0.9.1
+
+RG-113: support intake form improvements (`[reactwoo_flow_intake]`).
+
+### Added
+
+- Optional technical details and attachments are grouped in a collapsible `<details>` panel ("Add technical details & attachments (optional)"). The six core fields remain visible.
+- Your Name and Email are prefilled for logged-in users.
+
+### Changed
+
+- The public form shows only customer-facing Products and Request Types. The allowlists are enforced both in the form and on submission for non-staff users. Staff, Flow admin, the API and email creation retain access to all existing options.
+
+---
+
 ## v0.9.0
 
 ### Added

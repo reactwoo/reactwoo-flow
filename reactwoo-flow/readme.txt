@@ -5,7 +5,7 @@ Tested up to: 6.8
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 0.9.0
+Stable tag: 0.9.1
 
 Internal ReactWoo operations platform for intake, triage, and agent orchestration.
 
@@ -20,6 +20,11 @@ ReactWoo Flow manages product ideas, support tickets, bug reports, and release t
 3. Configure agent providers under **ReactWoo Flow → Settings**.
 
 == Changelog ==
+
+= 0.9.1 =
+* Changed (RG-113): the public [reactwoo_flow_intake] form shows only customer-facing Products and Request Types, enforced on submission for non-staff users. Internal options remain available to staff.
+* Added (RG-113): optional technical details and attachments are grouped in a collapsible panel in [reactwoo_flow_intake].
+* Added (RG-113): [reactwoo_flow_intake] prefills Your Name and Email for logged-in users.
 
 = 0.9.0 =
 * Added: incident queue for maintenance-hub incidents (Connect P3-04). Agents list open incidents (GET /reactwoo-flow/v1/incidents) and claim them (POST /incidents/<id>/claim). If an incident is neither claimed nor moved on from Needs Triage within 30 minutes of cover time (07:00-22:00 Africa/Johannesburg), support@reactwoo.com is emailed once. The email is marked Auto-Submitted, so email intake skips it.
