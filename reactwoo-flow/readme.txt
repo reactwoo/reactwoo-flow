@@ -5,7 +5,7 @@ Tested up to: 6.8
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 0.9.1
+Stable tag: 0.9.2
 
 Internal ReactWoo operations platform for intake, triage, and agent orchestration.
 
@@ -20,6 +20,9 @@ ReactWoo Flow manages product ideas, support tickets, bug reports, and release t
 3. Configure agent providers under **ReactWoo Flow → Settings**.
 
 == Changelog ==
+
+= 0.9.2 =
+* Added (RG-114): optional Cloudflare Turnstile verification and per-IP rate limiting (5 submissions per 10 minutes) for logged-out visitors on the public [reactwoo_flow_intake] form. Staff users and REACTWOO_FLOW_BYPASS_BOT_CHECK remain exempt.
 
 = 0.9.1 =
 * Changed (RG-113): the public [reactwoo_flow_intake] form shows only customer-facing Products and Request Types, enforced on submission for non-staff users. Internal options remain available to staff.

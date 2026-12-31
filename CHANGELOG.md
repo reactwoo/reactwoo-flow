@@ -12,6 +12,17 @@
 
 ---
 
+## v0.9.2
+
+RG-114: logged-out Cloudflare Turnstile verification and per-IP rate limiting on `[reactwoo_flow_intake]`.
+
+### Added
+
+- Optional Cloudflare Turnstile verification for logged-out visitors when `RWF_TURNSTILE_SITE_KEY` and `RWF_TURNSTILE_SECRET_KEY` (or plugin settings) are configured.
+- Per-IP rate limiting (5 submissions per 10 minutes) for logged-out visitors on the public intake form, with automatic bypass for staff users and `REACTWOO_FLOW_BYPASS_BOT_CHECK`.
+
+---
+
 ## v0.9.1
 
 RG-113: support intake form improvements (`[reactwoo_flow_intake]`).
