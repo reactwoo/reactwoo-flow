@@ -5,6 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 require_once __DIR__ . '/class-rwf-security-finding.php';
 require_once __DIR__ . '/class-rwf-security-migration.php';
+require_once __DIR__ . '/class-rwf-security-authority-fence.php';
 
 final class RWF_Security_Persistence {
 	private $db;
@@ -91,6 +92,24 @@ final class RWF_Security_Persistence {
 	 * source predecessor revision and exact wire digest; no external route.
 	 */
 	public function accept( $portal_id, $site_id, $finding_id, $projection, $source_revision, $expected_observed_at, $linked_item, $now, $api_event = null ) {
+		return $this->accept_internal( $portal_id, $site_id, $finding_id, $projection, $source_revision, $expected_observed_at, $linked_item, $now, $api_event, null );
+	}
+
+	/**
+	 * Dormant fenced entry. Scope is server-authenticated, never client input.
+	 * The immutable authority stamp must come from the authenticated envelope.
+	 * Unlike the frozen legacy seam, this path cannot commit or replay without
+	 * current authority locks held on the persistence connection.
+	 */
+	public function accept_fenced( $portal_id, $site_id, $finding_id, $projection, $source_revision, $expected_observed_at, $linked_item, $now, $api_event, $stamp, $scope ) {
+		if ( ! is_array( $api_event ) || ! RWF_Security_Authority_Fence::valid_stamp( $stamp, $scope ) ||
+			$portal_id !== $stamp['installation_id'] || $site_id !== $stamp['portal_site_id'] ) {
+			return 'authority_denied';
+		}
+		return $this->accept_internal( $portal_id, $site_id, $finding_id, $projection, $source_revision, $expected_observed_at, $linked_item, $now, $api_event, array( 'stamp' => $stamp, 'scope' => $scope ) );
+	}
+
+	private function accept_internal( $portal_id, $site_id, $finding_id, $projection, $source_revision, $expected_observed_at, $linked_item, $now, $api_event, $authority ) {
 		if ( ! $this->usable ) {
 			return 'storage_unavailable';
 		}
@@ -138,6 +157,9 @@ final class RWF_Security_Persistence {
 				return 'storage_unavailable';
 			}
 			$started = true;
+			if ( null !== $authority && ! RWF_Security_Authority_Fence::lock_and_match( $this->db, $this->prefix, $authority['stamp'], $authority['scope'] ) ) {
+				return $this->abort( 'authority_denied' );
+			}
 			$this->execute( "INSERT INTO {$c} (finding_key,portal_id,site_id,finding_state,review_required,revision) VALUES (?,?,?,'unconfirmed',0,0) ON DUPLICATE KEY UPDATE finding_key=finding_key", array( $key, $portal_id, $site_id ) );
 			$row = $this->execute( "SELECT portal_id,site_id,observed_at_ms,item_id,revision FROM {$c} WHERE finding_key=? FOR UPDATE", array( $key ) )->fetch( PDO::FETCH_ASSOC );
 			if ( ! $row || $row['portal_id'] !== $portal_id || (string) $row['site_id'] !== (string) $site_id ) {
