@@ -428,3 +428,40 @@ require_once $base . 'class-rwf-integrations.php';
 require_once $base . 'class-rwf-intake.php';
 require_once $base . 'class-rwf-email-intake.php';
 require_once $base . 'class-rwf-incident-queue.php';
+
+/* Transient and HTTP POST stubs for intake spam protection (RG-114). */
+if ( ! isset( $GLOBALS['rwf_test_transients'] ) ) {
+	$GLOBALS['rwf_test_transients'] = array();
+}
+
+if ( ! function_exists( 'get_transient' ) ) {
+	function get_transient( $transient ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		if ( ! isset( $GLOBALS['rwf_test_transients'][ $transient ] ) ) {
+			return false;
+		}
+		$entry = $GLOBALS['rwf_test_transients'][ $transient ];
+		if ( $entry['expires'] > 0 && $entry['expires'] <= time() ) {
+			unset( $GLOBALS['rwf_test_transients'][ $transient ] );
+			return false;
+		}
+		return $entry['value'];
+	}
+}
+
+if ( ! function_exists( 'set_transient' ) ) {
+	function set_transient( $transient, $value, $expiration = 0 ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		$GLOBALS['rwf_test_transients'][ $transient ] = array(
+			'value'   => $value,
+			'expires' => $expiration > 0 ? time() + (int) $expiration : 0,
+		);
+		$GLOBALS['rwf_test_transient_ttls'][ $transient ] = (int) $expiration;
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_remote_post' ) ) {
+	function wp_remote_post( $url, $args = array() ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals
+		$args['method'] = 'POST';
+		return wp_remote_request( $url, $args );
+	}
+}

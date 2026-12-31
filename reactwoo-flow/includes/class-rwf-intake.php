@@ -21,6 +21,7 @@ class RWF_Intake {
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'register_assets' ) );
 		add_action( 'admin_post_rwf_submit_intake', array( __CLASS__, 'handle_submission' ) );
 		add_action( 'admin_post_nopriv_rwf_submit_intake', array( __CLASS__, 'handle_submission' ) );
+		add_filter( 'script_loader_tag', array( __CLASS__, 'turnstile_script_tag' ), 10, 2 );
 	}
 
 	/**
@@ -98,7 +99,7 @@ class RWF_Intake {
 				</div>
 			<?php elseif ( $error ) : ?>
 				<div class="rwf-intake-notice rwf-intake-notice-error">
-					<?php esc_html_e( 'Your request could not be submitted. Please check the form and try again.', 'reactwoo-flow' ); ?>
+					<?php echo esc_html( self::get_error_message( $error ) ); ?>
 				</div>
 			<?php endif; ?>
 
@@ -251,6 +252,8 @@ class RWF_Intake {
 
 				</details>
 
+				<?php echo self::render_turnstile_widget(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped inside. ?>
+
 				<button type="submit"><?php esc_html_e( 'Submit Request', 'reactwoo-flow' ); ?></button>
 			</form>
 		</div>
@@ -331,6 +334,307 @@ class RWF_Intake {
 		return false;
 	}
 
+	/* ---------- Spam protection: per-IP rate limit + logged-out Turnstile (RG-114) ---------- */
+
+	/**
+	 * Default maximum front-end intake submissions per client IP per window.
+	 */
+	const RATE_LIMIT_MAX = 5;
+
+	/**
+	 * Default rate-limit window in seconds (10 minutes).
+	 */
+	const RATE_LIMIT_WINDOW = 600;
+
+	/**
+	 * Cloudflare Turnstile endpoints.
+	 */
+	const TURNSTILE_SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+	const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+
+	/**
+	 * User-facing message for an intake error code.
+	 *
+	 * @param string $error Error code from rwf_intake_error.
+	 * @return string
+	 */
+	public static function get_error_message( $error ) {
+		$messages = array(
+			'rate_limit' => __( 'Too many requests have been sent from your connection. Please wait a few minutes and try again.', 'reactwoo-flow' ),
+			'turnstile'  => __( 'We could not verify that you are human. Please complete the verification and try again.', 'reactwoo-flow' ),
+		);
+
+		if ( isset( $messages[ $error ] ) ) {
+			return $messages[ $error ];
+		}
+
+		return __( 'Your request could not be submitted. Please check the form and try again.', 'reactwoo-flow' );
+	}
+
+	/**
+	 * Whether the site-wide bot-check bypass constant is set (for our own AI agents and automated QA).
+	 *
+	 * @return bool
+	 */
+	private static function bot_check_bypassed() {
+		return defined( 'REACTWOO_FLOW_BYPASS_BOT_CHECK' ) && REACTWOO_FLOW_BYPASS_BOT_CHECK;
+	}
+
+	/**
+	 * Whether the current user is Flow staff.
+	 *
+	 * @return bool
+	 */
+	private static function current_user_is_staff() {
+		return class_exists( 'RWF_Capabilities' ) && RWF_Capabilities::can_edit_items();
+	}
+
+	/**
+	 * Client IP for rate limiting and Turnstile verification.
+	 *
+	 * Prefers Cloudflare's HTTP_CF_CONNECTING_IP when it is a valid IP, else REMOTE_ADDR.
+	 *
+	 * @return string IP address, or empty string when none is valid.
+	 */
+	public static function get_client_ip() {
+		$ip = '';
+
+		foreach ( array( 'HTTP_CF_CONNECTING_IP', 'REMOTE_ADDR' ) as $server_key ) {
+			if ( empty( $_SERVER[ $server_key ] ) || ! is_scalar( $_SERVER[ $server_key ] ) ) {
+				continue;
+			}
+			$candidate = trim( sanitize_text_field( wp_unslash( $_SERVER[ $server_key ] ) ) );
+			if ( filter_var( $candidate, FILTER_VALIDATE_IP ) ) {
+				$ip = $candidate;
+				break;
+			}
+		}
+
+		/**
+		 * Filters the client IP used for intake rate limiting and Turnstile verification.
+		 *
+		 * @param string $ip Detected client IP, or empty string.
+		 */
+		$ip = apply_filters( 'rwf_intake_client_ip', $ip );
+
+		return is_scalar( $ip ) ? trim( (string) $ip ) : '';
+	}
+
+	/**
+	 * Transient key for an IP's rate-limit counter. The IP is hashed so raw IPs are never stored in option names.
+	 *
+	 * @param string $ip Client IP.
+	 * @return string
+	 */
+	private static function rate_limit_key( $ip ) {
+		$salt = function_exists( 'wp_salt' ) ? wp_salt( 'nonce' ) : ( defined( 'NONCE_SALT' ) ? NONCE_SALT : '' );
+
+		return 'rwf_intake_rl_' . hash_hmac( 'sha256', (string) $ip, (string) $salt );
+	}
+
+	/**
+	 * Count this front-end submission and decide whether the client IP is over the limit.
+	 *
+	 * Fixed window: the counter starts at the first submission and expires after the window.
+	 * Bypassed for Flow staff, when REACTWOO_FLOW_BYPASS_BOT_CHECK is true, or via rwf_intake_bypass_rate_limit.
+	 *
+	 * @return bool True when the submission must be rejected.
+	 */
+	public static function is_rate_limited() {
+		$bypass = self::bot_check_bypassed() || self::current_user_is_staff();
+
+		/**
+		 * Filters whether the current front-end intake submission skips per-IP rate limiting.
+		 *
+		 * @param bool $bypass Whether to skip rate limiting.
+		 */
+		if ( apply_filters( 'rwf_intake_bypass_rate_limit', $bypass ) ) {
+			return false;
+		}
+
+		/**
+		 * Filters the maximum submissions allowed per client IP per window. Zero or less disables rate limiting.
+		 *
+		 * @param int $max Default 5.
+		 */
+		$max = (int) apply_filters( 'rwf_intake_rate_limit_max', self::RATE_LIMIT_MAX );
+
+		/**
+		 * Filters the rate-limit window in seconds.
+		 *
+		 * @param int $window Default 600.
+		 */
+		$window = (int) apply_filters( 'rwf_intake_rate_limit_window', self::RATE_LIMIT_WINDOW );
+
+		if ( $max < 1 || $window < 1 || ! function_exists( 'get_transient' ) || ! function_exists( 'set_transient' ) ) {
+			return false;
+		}
+
+		$key   = self::rate_limit_key( self::get_client_ip() );
+		$now   = time();
+		$state = get_transient( $key );
+
+		if ( ! is_array( $state ) || empty( $state['start'] ) || ( $now - (int) $state['start'] ) >= $window ) {
+			$state = array(
+				'count' => 0,
+				'start' => $now,
+			);
+		}
+
+		if ( (int) $state['count'] >= $max ) {
+			return true;
+		}
+
+		$state['count'] = (int) $state['count'] + 1;
+		$ttl            = max( 1, $window - ( $now - (int) $state['start'] ) );
+		set_transient( $key, $state, $ttl );
+
+		return false;
+	}
+
+	/**
+	 * Read a Turnstile key: the wp-config constant wins when non-empty, otherwise the trimmed option.
+	 *
+	 * @param string $constant Constant name.
+	 * @param string $option   Option name.
+	 * @return string
+	 */
+	private static function get_turnstile_key( $constant, $option ) {
+		if ( defined( $constant ) ) {
+			$value = constant( $constant );
+			if ( is_scalar( $value ) && '' !== trim( (string) $value ) ) {
+				return trim( (string) $value );
+			}
+		}
+
+		$value = get_option( $option, '' );
+
+		return is_scalar( $value ) ? trim( (string) $value ) : '';
+	}
+
+	/**
+	 * Turnstile site key.
+	 *
+	 * @return string
+	 */
+	public static function get_turnstile_site_key() {
+		return self::get_turnstile_key( 'RWF_TURNSTILE_SITE_KEY', 'rwf_turnstile_site_key' );
+	}
+
+	/**
+	 * Turnstile secret key.
+	 *
+	 * @return string
+	 */
+	public static function get_turnstile_secret_key() {
+		return self::get_turnstile_key( 'RWF_TURNSTILE_SECRET_KEY', 'rwf_turnstile_secret_key' );
+	}
+
+	/**
+	 * Whether Turnstile applies to the current visitor.
+	 *
+	 * Logged-out visitors only, and only when both keys are configured (fail-open when unconfigured).
+	 * Skipped when REACTWOO_FLOW_BYPASS_BOT_CHECK is true or rwf_intake_require_turnstile returns false.
+	 *
+	 * @return bool
+	 */
+	public static function should_require_turnstile() {
+		if ( is_user_logged_in() || self::bot_check_bypassed() ) {
+			return false;
+		}
+
+		if ( '' === self::get_turnstile_site_key() || '' === self::get_turnstile_secret_key() ) {
+			return false;
+		}
+
+		/**
+		 * Filters whether logged-out visitors must pass Cloudflare Turnstile on the intake form.
+		 *
+		 * @param bool $required Default true.
+		 */
+		return (bool) apply_filters( 'rwf_intake_require_turnstile', true );
+	}
+
+	/**
+	 * Turnstile widget markup for the intake form, or empty string when not required.
+	 * Loads the Turnstile script only when the widget is rendered.
+	 *
+	 * @return string
+	 */
+	public static function render_turnstile_widget() {
+		if ( ! self::should_require_turnstile() ) {
+			return '';
+		}
+
+		if ( function_exists( 'wp_enqueue_script' ) ) {
+			wp_enqueue_script( 'rwf-cf-turnstile', self::TURNSTILE_SCRIPT_URL, array(), null, true ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- third-party script, versioned by Cloudflare.
+		}
+
+		return '<div class="rwf-intake-turnstile cf-turnstile" data-sitekey="' . esc_attr( self::get_turnstile_site_key() ) . '"></div>';
+	}
+
+	/**
+	 * Add async defer to the Turnstile script tag.
+	 *
+	 * @param string $tag    Script tag.
+	 * @param string $handle Script handle.
+	 * @return string
+	 */
+	public static function turnstile_script_tag( $tag, $handle ) {
+		if ( 'rwf-cf-turnstile' !== $handle || ! is_string( $tag ) ) {
+			return $tag;
+		}
+
+		if ( false === strpos( $tag, ' async' ) ) {
+			$tag = preg_replace( '/<script\b/', '<script async defer', $tag, 1 );
+		}
+
+		return $tag;
+	}
+
+	/**
+	 * Verify the posted Turnstile token with Cloudflare.
+	 *
+	 * Fails closed on a missing token, HTTP error, non-200 status, malformed JSON, or success !== true.
+	 *
+	 * @return bool
+	 */
+	public static function verify_turnstile_response() {
+		$token = isset( $_POST['cf-turnstile-response'] ) && is_scalar( $_POST['cf-turnstile-response'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['cf-turnstile-response'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- caller verified the nonce.
+		$ip    = self::get_client_ip();
+		$ok    = false;
+
+		if ( '' !== $token ) {
+			$response = wp_remote_post(
+				self::TURNSTILE_VERIFY_URL,
+				array(
+					'timeout' => 8,
+					'body'    => array(
+						'secret'   => self::get_turnstile_secret_key(),
+						'response' => $token,
+						'remoteip' => $ip,
+					),
+				)
+			);
+
+			if ( ! is_wp_error( $response ) && 200 === (int) wp_remote_retrieve_response_code( $response ) ) {
+				$data = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+				$ok   = is_array( $data ) && ! empty( $data['success'] );
+			}
+		} else {
+			$response = null;
+		}
+
+		/**
+		 * Filters the Turnstile verification result (useful for tests).
+		 *
+		 * @param bool       $ok       Whether Cloudflare confirmed the token.
+		 * @param mixed      $response HTTP response, WP_Error, or null when no token was posted.
+		 * @param string     $token    Posted token.
+		 */
+		return (bool) apply_filters( 'rwf_intake_verify_turnstile', $ok, $response, $token );
+	}
+
 	/**
 	 * Handle intake form submissions.
 	 */
@@ -341,6 +645,16 @@ class RWF_Intake {
 
 		if ( ! empty( $_POST['rwf_company_website'] ) ) {
 			self::redirect_with_error( 'spam' );
+		}
+
+		// Spam protection (RG-114). Only this front-end form handler is checked;
+		// create_item() (API, portal, email intake, WP-CLI) is never rate limited or challenged.
+		if ( self::is_rate_limited() ) {
+			self::redirect_with_error( 'rate_limit' );
+		}
+
+		if ( self::should_require_turnstile() && ! self::verify_turnstile_response() ) {
+			self::redirect_with_error( 'turnstile' );
 		}
 
 		$title       = isset( $_POST['rwf_title'] ) ? sanitize_text_field( wp_unslash( $_POST['rwf_title'] ) ) : '';

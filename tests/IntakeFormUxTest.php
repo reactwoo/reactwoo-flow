@@ -123,6 +123,7 @@ class IntakeFormUxTest extends TestCase {
 		$GLOBALS['rwf_test_filters']     = array();
 		$GLOBALS['rwf_test_logged_in']   = false;
 		$GLOBALS['rwf_test_redirect']    = '';
+		$GLOBALS['rwf_test_transients']  = array(); // RG-114 per-IP rate-limit counters.
 		$_GET    = array();
 		$_POST   = array();
 		$_SERVER['HTTP_HOST']   = 'reactwoo.example';
