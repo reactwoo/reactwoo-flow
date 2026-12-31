@@ -4,6 +4,7 @@ require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-persistence.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-flow-intake.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-api-event.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-delivery-ingress.php';
+require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-fenced-event.php';
 
 /**
  * Integration tests against a disposable CI MySQL database only.
@@ -42,7 +43,7 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 			if ( $this->pdo->inTransaction() ) {
 				$this->pdo->rollBack();
 			}
-			foreach ( array( 'nonce', 'reconciliation', 'outbox', 'history', 'checkpoint' ) as $suffix ) {
+			foreach ( array( 'authority_site', 'authority_installation', 'authority_portal', 'nonce', 'reconciliation', 'outbox', 'history', 'checkpoint' ) as $suffix ) {
 				$this->pdo->exec( 'DROP TABLE IF EXISTS ' . $this->table( $suffix ) );
 			}
 		}
@@ -93,6 +94,111 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 			'source_revision' => 'native-policy.v1.1',
 			'projection' => $this->projection( $observed, $decision ),
 		), JSON_UNESCAPED_SLASHES );
+	}
+
+
+	private function authority_fixture() {
+		foreach ( RWF_Security_Authority_Fence::schema( $this->prefix ) as $ddl ) {
+			$this->pdo->exec( $ddl );
+		}
+		$scope = $this->api_scope();
+		$scope['credential_generation'] = str_repeat( 'a', 32 );
+		$stamp = array( 'schema' => RWF_Security_Authority_Fence::SCHEMA, 'installation_id' => $scope['portal_id'],
+			'portal_site_id' => 42, 'tenant_id' => 9, 'subscription_id' => 17, 'site_epoch' => 8,
+			'portal_epoch' => 3, 'portal_paused' => false, 'credential_generation' => $scope['credential_generation'],
+			'security_enabled' => true, 'writes_allowed' => true, 'reasons' => array() );
+		$this->pdo->exec( 'INSERT INTO ' . $this->table( 'authority_portal' ) . ' VALUES (1,3,0,1)' );
+		$stmt = $this->pdo->prepare( 'INSERT INTO ' . $this->table( 'authority_installation' ) . ' VALUES (?,?,1)' );
+		$stmt->execute( array( $scope['portal_id'], $scope['credential_generation'] ) );
+		$stmt = $this->pdo->prepare( 'INSERT INTO ' . $this->table( 'authority_site' ) . ' VALUES (42,?,9,17,8,3,?,1,1)' );
+		$stmt->execute( array( $scope['portal_id'], $scope['credential_generation'] ) );
+		return array( $scope, $stamp );
+	}
+
+	private function authority_wire( $stamp, $inner = null ) {
+		return json_encode( array( 'schema' => RWF_Security_Fenced_Event::SCHEMA, 'event' => $inner ?? $this->api_wire(), 'authority' => $stamp ), JSON_UNESCAPED_SLASHES );
+	}
+
+	private function fenced( $wire, $scope ) {
+		return RWF_Security_Fenced_Event::accept_authenticated( $this->store, $wire, $scope, null, 5000 );
+	}
+
+	public function test_authority_fence_accept_replay_then_revoke_and_regrant(): void {
+		list( $scope, $stamp ) = $this->authority_fixture();
+		$wire = $this->authority_wire( $stamp );
+		$this->assertSame( array( 'result' => 'accepted' ), $this->fenced( $wire, $scope ) );
+		$this->assertSame( array( 'result' => 'replay' ), $this->fenced( $wire, $scope ) );
+		$this->assertSame( hash( 'sha256', $wire ), $this->rows( 'history' )[0]['payload_digest'] );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET writes_allowed=0,site_epoch=9' );
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $wire, $scope ) );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET writes_allowed=1,site_epoch=10' );
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $wire, $scope ) );
+		$this->assertCount( 1, $this->rows( 'history' ) );
+		$this->assertCount( 1, $this->rows( 'checkpoint' ) );
+		$this->assertCount( 1, $this->rows( 'outbox' ) );
+	}
+
+	public function test_authority_fence_refuses_stale_and_malformed_before_writes(): void {
+		list( $scope, $stamp ) = $this->authority_fixture();
+		foreach ( array( 'portal_site_id' => 43, 'tenant_id' => 10, 'subscription_id' => 18, 'site_epoch' => '8', 'portal_epoch' => 0,
+			'credential_generation' => str_repeat( 'b', 32 ), 'portal_paused' => true, 'security_enabled' => false, 'writes_allowed' => false,
+			'reasons' => array( 'authority_transition' ), 'extra' => 1 ) as $field => $bad ) {
+			$changed = $stamp;
+			$changed[ $field ] = $bad;
+			$this->assertSame( array( 'result' => 'invalid' ), $this->fenced( $this->authority_wire( $changed ), $scope ), $field );
+		}
+		$missing = $stamp;
+		unset( $missing['site_epoch'] );
+		$this->assertSame( array( 'result' => 'invalid' ), $this->fenced( $this->authority_wire( $missing ), $scope ) );
+		$this->assertSame( array( 'result' => 'invalid' ), $this->fenced( $this->authority_wire( $stamp, $this->api_wire( 1, 1000, null, 43 ) ), $scope ) );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_portal' ) . ' SET paused=1,portal_epoch=4' );
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $this->authority_wire( $stamp ), $scope ) );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_portal' ) . ' SET paused=0,portal_epoch=5' );
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $this->authority_wire( $stamp ), $scope ) );
+		$stamp['portal_epoch'] = 5; // Grant row has not been republished after resume.
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $this->authority_wire( $stamp ), $scope ) );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET portal_epoch=5' );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_installation' ) . " SET enabled=0" );
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $this->authority_wire( $stamp ), $scope ) );
+		$this->assertCount( 0, $this->rows( 'history' ) );
+		$this->assertCount( 0, $this->rows( 'checkpoint' ) );
+		$this->assertCount( 0, $this->rows( 'outbox' ) );
+	}
+
+	public function test_authority_fence_missing_schema_and_storage_fails_closed(): void {
+		$scope = $this->api_scope();
+		$scope['credential_generation'] = str_repeat( 'a', 32 );
+		list( $scope, $stamp ) = $this->authority_fixture();
+		$this->pdo->exec( 'DROP TABLE ' . $this->table( 'authority_installation' ) );
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $this->authority_wire( $stamp ), $scope ) );
+		$this->assertCount( 0, $this->rows( 'history' ) );
+		$this->assertCount( 0, $this->rows( 'checkpoint' ) );
+		$this->assertCount( 0, $this->rows( 'outbox' ) );
+	}
+
+	public function test_authority_fence_holds_provider_rows_until_transaction_end(): void {
+		list( $scope, $stamp ) = $this->authority_fixture();
+		$writer = $this->connect();
+		$writer->exec( 'SET SESSION innodb_lock_wait_timeout=1' );
+		$this->pdo->beginTransaction();
+		try {
+			$this->assertTrue( RWF_Security_Authority_Fence::lock_and_match( $this->pdo, $this->prefix, $stamp, $scope ) );
+			foreach ( array( 'authority_portal' => 'ready=0', 'authority_installation' => 'enabled=0', 'authority_site' => 'writes_allowed=0' ) as $suffix => $update ) {
+				try {
+					$writer->exec( 'UPDATE ' . $this->table( $suffix ) . ' SET ' . $update );
+					$this->fail( 'Provider mutation must wait for admission lock: ' . $suffix );
+				} catch ( PDOException $e ) {
+					$this->assertSame( 1205, (int) $e->errorInfo[1] );
+				}
+			}
+		} finally {
+			$this->pdo->rollBack();
+		}
+		$writer->exec( 'UPDATE ' . $this->table( 'authority_portal' ) . ' SET ready=0' );
+		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $this->authority_wire( $stamp ), $scope ) );
+		$this->assertCount( 0, $this->rows( 'history' ) );
+		$this->assertCount( 0, $this->rows( 'checkpoint' ) );
+		$this->assertCount( 0, $this->rows( 'outbox' ) );
 	}
 
 	public function test_delivery_nonce_claim_is_durable_unique_and_scoped(): void {
