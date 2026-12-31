@@ -23,3 +23,40 @@ jobs:
 
       - name: Run PHPUnit
         run: composer test
+
+  security-persistence:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        database: ['mysql:8.0', 'mariadb:10.11']
+    services:
+      database:
+        image: ${{ matrix.database }}
+        env:
+          MYSQL_ROOT_PASSWORD: fixture-only
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: rwf_security_test
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_mysql
+          coverage: none
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+      - name: Run isolated database tests
+        env:
+          RWF_SECURITY_TEST_DSN: 'mysql:host=127.0.0.1;port=3307;dbname=rwf_security_test;charset=utf8mb4'
+          RWF_SECURITY_TEST_USER: root
+          RWF_SECURITY_TEST_PASSWORD: fixture-only
+        run: vendor/bin/phpunit -c phpunit.xml.dist --filter SecurityPersistenceIntegrationTest
