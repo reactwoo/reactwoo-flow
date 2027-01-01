@@ -66,7 +66,7 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		return $this->prefix . 'rwf_sec_' . $suffix;
 	}
 
-	private function count( $suffix ) {
+	private function rows_in( $suffix ) {
 		return (int) $this->pdo->query( 'SELECT COUNT(*) FROM ' . $this->table( $suffix ) )->fetchColumn();
 	}
 
@@ -95,12 +95,12 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( 200, $r['status'] );
 		$this->assertSame( 'accepted', $r['result'] );
 		$this->assertSame( SecurityAuthorityFixture::ACK_MAC, $r['headers']['X-RW-Flow-Ack-Signature'], 'same bytes as the API #63 vector' );
-		$this->assertSame( 1, $this->count( 'history' ) );
+		$this->assertSame( 1, $this->rows_in( 'history' ) );
 		$r2 = $this->receive( $wire, str_repeat( 'c', 32 ) );
 		$this->assertSame( array( 200, 'replay' ), array( $r2['status'], $r2['result'] ) );
 		$this->assertSame( 'replay', json_decode( $r2['wire'], true )['outcome'] );
 		$this->assertSame( $this->ack_mac( $wire, str_repeat( 'c', 32 ), $r2['wire'] ), $r2['headers']['X-RW-Flow-Ack-Signature'], 'ACK bound to the second attempt' );
-		$this->assertSame( 1, $this->count( 'history' ) );
+		$this->assertSame( 1, $this->rows_in( 'history' ) );
 	}
 
 	public function test_reused_nonce_is_refused_without_ack(): void {
@@ -122,7 +122,7 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET writes_allowed=1' );
 		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_portal' ) . ' SET ready=0' );
 		$this->assertSame( 'authority_denied', $this->receive( $wire, str_repeat( 'e', 32 ) )['result'], 'portal maintenance window' );
-		$this->assertSame( 1, $this->count( 'history' ) );
+		$this->assertSame( 1, $this->rows_in( 'history' ) );
 	}
 
 	public function test_fresh_stamp_after_republish_is_accepted_once_eligible(): void {
@@ -140,8 +140,8 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( 'invalid', $this->receive( $wire, str_repeat( 'b', 32 ), true, null, str_repeat( 'c', 32 ) )['result'] );
 		$bad = SecurityAuthorityFixture::headers( $wire, '1798617600', str_repeat( 'b', 32 ), 'rw-security-flow-request/v1' );
 		$this->assertSame( 'invalid', $this->receive( $wire, str_repeat( 'b', 32 ), true, $bad )['result'] );
-		$this->assertSame( 0, $this->count( 'nonce' ), 'authentication before any nonce write' );
-		$this->assertSame( 0, $this->count( 'history' ) );
+		$this->assertSame( 0, $this->rows_in( 'nonce' ), 'authentication before any nonce write' );
+		$this->assertSame( 0, $this->rows_in( 'history' ) );
 		$this->assertSame( 0, $this->scope_calls );
 	}
 
@@ -156,6 +156,6 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$other->rollBack();
 		$this->assertNotSame( 200, $r['status'], 'no ACK while the authority row is held by a revoker' );
 		$this->assertSame( '', $r['wire'] );
-		$this->assertSame( 0, $this->count( 'history' ) );
+		$this->assertSame( 0, $this->rows_in( 'history' ) );
 	}
 }
