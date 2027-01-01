@@ -160,6 +160,40 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( 0, $this->rows_in( 'history' ) );
 	}
 
+	public function test_lost_ack_then_epoch_move_restamped_same_inner_event_replays_once(): void {
+		// Condition 5: committed at Flow, ACK lost, then an epoch-only republish.
+		$old = SecurityAuthorityFixture::wire();
+		$this->assertSame( 'accepted', $this->receive( $old, str_repeat( 'b', 32 ) )['result'] );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET site_epoch=9' );
+		$this->assertSame( 'authority_denied', $this->receive( $old, str_repeat( 'c', 32 ) )['result'], 'old stamp still refused' );
+		$fresh = SecurityAuthorityFixture::wire( array_merge( SecurityAuthorityFixture::stamp(), array( 'site_epoch' => 9 ) ) );
+		$r     = $this->receive( $fresh, str_repeat( 'd', 32 ) );
+		$this->assertSame( array( 200, 'replay' ), array( $r['status'], $r['result'] ), 're-authorized envelope with identical inner bytes is a replay, not a conflict' );
+		$this->assertSame( hash( 'sha256', $fresh ), json_decode( $r['wire'], true )['payload_sha256'], 'ACK binds the outer digest of THIS attempt' );
+		$this->assertSame( $this->ack_mac( $fresh, str_repeat( 'd', 32 ), $r['wire'] ), $r['headers']['X-RW-Flow-Ack-Signature'] );
+		$this->assertSame( 1, $this->rows_in( 'history' ), 'exactly once' );
+		$this->assertSame( 1, $this->rows_in( 'outbox' ) );
+	}
+
+	public function test_restamped_replay_still_requires_current_authority(): void {
+		// Condition 2: the replay path locks current authority too.
+		$this->assertSame( 'accepted', $this->receive( SecurityAuthorityFixture::wire(), str_repeat( 'b', 32 ) )['result'] );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET site_epoch=9, writes_allowed=0' );
+		$fresh = SecurityAuthorityFixture::wire( array_merge( SecurityAuthorityFixture::stamp(), array( 'site_epoch' => 9 ) ) );
+		$r     = $this->receive( $fresh, str_repeat( 'c', 32 ) );
+		$this->assertSame( array( 403, 'authority_denied', '' ), array( $r['status'], $r['result'], $r['wire'] ) );
+	}
+
+	public function test_different_inner_bytes_for_the_same_revision_conflict_not_replay(): void {
+		// Condition 1: only identical inner bytes replay.
+		$this->assertSame( 'accepted', $this->receive( SecurityAuthorityFixture::wire(), str_repeat( 'b', 32 ) )['result'] );
+		$other = str_replace( '"decision":"open"', '"decision":"retain"', SecurityAuthorityFixture::event() );
+		$r     = $this->receive( SecurityAuthorityFixture::wire( null, $other ), str_repeat( 'c', 32 ) );
+		$this->assertNotSame( 200, $r['status'] );
+		$this->assertSame( '', $r['wire'] );
+		$this->assertSame( 1, $this->rows_in( 'history' ) );
+	}
+
 	public function test_fence_holds_current_authority_rows_during_commit(): void {
 		$wire  = SecurityAuthorityFixture::wire();
 		$other = $this->connect();

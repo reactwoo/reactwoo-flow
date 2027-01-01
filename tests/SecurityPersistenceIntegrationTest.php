@@ -128,7 +128,7 @@ final class SecurityPersistenceIntegrationTest extends TestCase {
 		$wire = $this->authority_wire( $stamp );
 		$this->assertSame( array( 'result' => 'accepted' ), $this->fenced( $wire, $scope ) );
 		$this->assertSame( array( 'result' => 'replay' ), $this->fenced( $wire, $scope ) );
-		$this->assertSame( hash( 'sha256', $wire ), $this->rows( 'history' )[0]['payload_digest'] );
+		$this->assertSame( hash( 'sha256', $this->api_wire() ), $this->rows( 'history' )[0]['payload_digest'], 'replay identity is the inner event digest (RW-AUTH-2027-01-01-01 A)' );
 		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET writes_allowed=0,site_epoch=9' );
 		$this->assertSame( array( 'result' => 'authority_denied' ), $this->fenced( $wire, $scope ) );
 		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET writes_allowed=1,site_epoch=10' );

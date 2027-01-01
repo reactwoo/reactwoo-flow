@@ -28,7 +28,13 @@ final class RWF_Security_Fenced_Event {
 		if ( null === $event || $event['installation_id'] !== $e['authority']['installation_id'] || $event['portal_site_id'] !== $e['authority']['portal_site_id'] ) {
 			return null;
 		}
-		return array( 'event' => $event, 'authority' => $e['authority'], 'payload_sha256' => hash( 'sha256', $wire ) );
+		// Two digests (decision RW-AUTH-2027-01-01-01, option A):
+		// - payload_sha256: the exact OUTER bytes; binds transport and ACK.
+		// - event_sha256: the exact INNER v1 event bytes; the replay identity.
+		// The inner event carries installation, site, finding, revision and
+		// event_id, so the same inner bytes re-stamped with current authority
+		// replay (after a lost ACK), while any other inner bytes conflict.
+		return array( 'event' => $event, 'authority' => $e['authority'], 'payload_sha256' => hash( 'sha256', $wire ), 'event_sha256' => hash( 'sha256', $e['event'] ) );
 	}
 
 	/**
@@ -45,7 +51,7 @@ final class RWF_Security_Fenced_Event {
 		$e = $parsed['event'];
 		$result = $store->accept_fenced( $e['installation_id'], $e['portal_site_id'], $e['finding_id'],
 			$e['projection'], $e['source_revision'], $e['expected_observed_at_ms'], $linked_item, $now,
-			array( 'previous_revision' => $e['previous_revision'], 'payload_sha256' => $parsed['payload_sha256'] ),
+			array( 'previous_revision' => $e['previous_revision'], 'payload_sha256' => $parsed['event_sha256'] ), // Replay identity: inner event bytes.
 			$parsed['authority'], $scope );
 		return array( 'result' => $result );
 	}
