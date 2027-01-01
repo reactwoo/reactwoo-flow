@@ -91,6 +91,12 @@ final class RWF_Security_Authority_Receiver {
 			return self::deny( 'scope_unavailable' );
 		}
 		$parsed = RWF_Security_Authority_Delivery_Auth::parse_envelope( $wire );
+		if ( null === $parsed || ! RWF_Security_Authority_Fence::valid_stamp( $parsed['authority'], $scope ) ) {
+			// Authenticated, canonical stamp that does not bind to the server's
+			// current scope (other tenant, subscription or generation): an
+			// authority denial, not malformed input. No ACK either way.
+			return self::deny( 'authority_denied' );
+		}
 		$item   = null;
 		if ( null !== $resolve_item ) {
 			try {

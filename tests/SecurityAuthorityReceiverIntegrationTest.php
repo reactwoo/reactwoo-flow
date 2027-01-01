@@ -145,6 +145,21 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( 0, $this->scope_calls );
 	}
 
+	public function test_scope_that_does_not_bind_the_stamp_is_an_authority_denial(): void {
+		$wire = SecurityAuthorityFixture::wire();
+		$r    = RWF_Security_Authority_Receiver::receive( $this->nonces, $this->store, true, 'POST', RWF_Security_Authority_Delivery_Auth::ROUTE,
+			$wire, SecurityAuthorityFixture::headers( $wire, '1798617600', str_repeat( 'b', 32 ) ), self::NOW,
+			function () {
+				return array( 'key' => SecurityAuthorityFixture::key(), 'credential_generation' => SecurityAuthorityFixture::GEN );
+			},
+			function ( $id, $site ) {
+				return array( 'portal_id' => $id, 'site_id' => $site, 'customer_user_id' => 10, 'subscription_id' => 17,
+					'credential_generation' => SecurityAuthorityFixture::GEN ); // Site now belongs to another tenant.
+			} );
+		$this->assertSame( array( 403, 'authority_denied', '', array() ), array( $r['status'], $r['result'], $r['wire'], $r['headers'] ) );
+		$this->assertSame( 0, $this->rows_in( 'history' ) );
+	}
+
 	public function test_fence_holds_current_authority_rows_during_commit(): void {
 		$wire  = SecurityAuthorityFixture::wire();
 		$other = $this->connect();
