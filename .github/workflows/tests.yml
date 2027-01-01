@@ -59,4 +59,4 @@ jobs:
           RWF_SECURITY_TEST_DSN: 'mysql:host=127.0.0.1;port=3307;dbname=rwf_security_test;charset=utf8mb4'
           RWF_SECURITY_TEST_USER: root
           RWF_SECURITY_TEST_PASSWORD: fixture-only
-        run: vendor/bin/phpunit -c phpunit.xml.dist --filter SecurityPersistenceIntegrationTest
+        run: vendor/bin/phpunit -c phpunit.xml.dist --filter 'Security(Persistence|AuthorityReceiver)IntegrationTest'
