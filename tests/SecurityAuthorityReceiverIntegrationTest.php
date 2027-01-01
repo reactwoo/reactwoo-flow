@@ -3,6 +3,7 @@ use PHPUnit\Framework\TestCase;
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-persistence.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-storage.php';
 require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-authority-receiver.php';
+require_once RWF_PLUGIN_DIR . 'includes/class-rwf-security-authority-http-adapter.php';
 require_once __DIR__ . '/SecurityAuthorityFixture.php';
 
 /**
@@ -192,6 +193,28 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertNotSame( 200, $r['status'] );
 		$this->assertSame( '', $r['wire'] );
 		$this->assertSame( 1, $this->rows_in( 'history' ) );
+	}
+
+	public function test_raw_adapter_end_to_end_writes_exact_ack_bytes(): void {
+		$wire   = SecurityAuthorityFixture::wire();
+		$h      = SecurityAuthorityFixture::headers( $wire );
+		$server = array( 'REQUEST_METHOD' => 'POST', 'REQUEST_URI' => RWF_Security_Authority_Delivery_Auth::ROUTE, 'HTTPS' => 'on',
+			'CONTENT_LENGTH' => (string) strlen( $wire ), 'HTTP_X_RW_FLOW_INSTALLATION' => $h[1], 'HTTP_X_RW_FLOW_TIMESTAMP' => $h[3],
+			'HTTP_X_RW_FLOW_NONCE' => $h[5], 'HTTP_X_RW_FLOW_SIGNATURE' => $h[7] );
+		$key    = function () {
+			return array( 'key' => SecurityAuthorityFixture::key(), 'credential_generation' => SecurityAuthorityFixture::GEN );
+		};
+		$scope  = function ( $id, $site ) {
+			return array( 'portal_id' => $id, 'site_id' => $site, 'customer_user_id' => 9, 'subscription_id' => 17, 'credential_generation' => SecurityAuthorityFixture::GEN );
+		};
+		$r = RWF_Security_Authority_Http_Adapter::handle( $server, function ( $max ) use ( $wire ) { return substr( $wire, 0, $max ); }, $this->nonces, $this->store, self::NOW, $key, $scope );
+		$this->assertSame( 200, $r['status'] );
+		$this->assertSame( 'application/json', $r['headers']['Content-Type'], 'no charset suffix (API #64 sender requires exact type)' );
+		$this->assertSame( (string) strlen( $r['body'] ), $r['headers']['Content-Length'] );
+		$this->assertSame( SecurityAuthorityFixture::ACK_MAC, $r['headers']['X-RW-Flow-Ack-Signature'] );
+		$denied = RWF_Security_Authority_Http_Adapter::handle( $server, function ( $max ) use ( $wire ) { return substr( $wire, 0, $max ); }, $this->nonces, $this->store, self::NOW, $key, $scope );
+		$this->assertSame( array( 409, '' ), array( $denied['status'], $denied['body'] ), 'same nonce: no ACK' );
+		$this->assertArrayNotHasKey( 'X-RW-Flow-Ack-Signature', $denied['headers'] );
 	}
 
 	public function test_fence_holds_current_authority_rows_during_commit(): void {
