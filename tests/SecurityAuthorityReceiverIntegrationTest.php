@@ -372,6 +372,37 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( 'original_applied', $this->deliver( $this->gap_for( $e1 ) )['result'] );
 	}
 
+	public function test_an_incomplete_history_gives_no_settled_answer(): void {
+		$events = array( $this->event_at( 1, self::T1, null ) );
+		for ( $i = 2; $i <= 5; $i++ ) {
+			$events[] = $this->event_at( $i, self::T1 + 1000 * ( $i - 1 ), self::T1 + 1000 * ( $i - 2 ), 'retain' );
+		}
+		foreach ( $events as $i => $e ) {
+			$this->assertSame( 'accepted', $this->deliver( 3 === $i ? $this->gap_for( $e ) : $e )['result'] ); // Revision 4 is a gap.
+		}
+		$h    = $this->table( 'history' );
+		$rows = $this->pdo->query( "SELECT * FROM {$h} ORDER BY observed_at_ms" )->fetchAll( PDO::FETCH_ASSOC );
+		$ask  = function ( $i, array $change = array() ) use ( $events ) {
+			return $this->deliver( $this->gap_for( $events[ $i ], '6', $change ) );
+		};
+		$this->assertSame( array( 'original_applied', 'replay' ), array( $ask( 2 )['result'], $ask( 3 )['result'] ) );
+		foreach ( array( 0, 1, 4 ) as $missing ) { // An earlier row, a predecessor, a later row.
+			$this->pdo->prepare( "DELETE FROM {$h} WHERE observed_at_ms=?" )->execute( array( $rows[ $missing ]['observed_at_ms'] ) );
+			$before = array( $this->checkpoint(), $this->rows_in( 'history' ), $this->rows_in( 'outbox' ) );
+			foreach ( array( 2, 3 ) as $i ) {
+				$n = $i + 1;
+				foreach ( array( array(), array( 'expected_observed_at_ms' => self::T1 ), array( 'finding_revision' => $n + 1, 'previous_revision' => $n ) ) as $change ) {
+					$r = $ask( $i, $change );
+					$this->assertSame( array( 409, 'conflict', '', array() ), array( $r['status'], $r['result'], $r['wire'], $r['headers'] ) );
+				}
+			}
+			$this->assertSame( $before, array( $this->checkpoint(), $this->rows_in( 'history' ), $this->rows_in( 'outbox' ) ) );
+			$row = $rows[ $missing ];
+			$this->pdo->prepare( "INSERT INTO {$h} (" . implode( ',', array_keys( $row ) ) . ') VALUES (' . implode( ',', array_fill( 0, count( $row ), '?' ) ) . ')' )->execute( array_values( $row ) );
+		}
+		$this->assertSame( array( 'original_applied', 'replay' ), array( $ask( 2 )['result'], $ask( 3 )['result'] ) );
+	}
+
 	public function test_gap_bytes_match_the_shared_api_vector(): void {
 		// Same digest as reactwoo-api buildFlowGap() for the shared fixture event.
 		$this->assertSame( 'edaa3c5ef6f213e3d745944889dd6d89ea05ed70d119c6efa3e925298a8ca739', hash( 'sha256', $this->gap_for( SecurityAuthorityFixture::event() ) ) );
