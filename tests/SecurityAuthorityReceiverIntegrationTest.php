@@ -403,6 +403,23 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( array( 'original_applied', 'replay' ), array( $ask( 2 )['result'], $ask( 3 )['result'] ) );
 	}
 
+	public function test_an_incomplete_history_takes_no_new_gap_but_still_takes_findings(): void {
+		$events = array();
+		for ( $i = 1; $i <= 4; $i++ ) {
+			$events[] = $this->event_at( $i, self::T1 + 1000 * ( $i - 1 ), 1 === $i ? null : self::T1 + 1000 * ( $i - 2 ), 1 === $i ? 'open' : 'retain' );
+		}
+		$this->assertSame( 'accepted', $this->deliver( $events[0] )['result'] );
+		$this->assertSame( 'accepted', $this->deliver( $events[1] )['result'] );
+		$h = $this->table( 'history' );
+		$this->pdo->prepare( "DELETE FROM {$h} WHERE observed_at_ms=?" )->execute( array( self::T1 ) );
+		$before = array( $this->checkpoint(), $this->rows_in( 'history' ), $this->rows_in( 'outbox' ) );
+		$r      = $this->deliver( $this->gap_for( $events[2] ) );
+		$this->assertSame( array( 409, 'conflict', '', array() ), array( $r['status'], $r['result'], $r['wire'], $r['headers'] ) );
+		$this->assertSame( $before, array( $this->checkpoint(), $this->rows_in( 'history' ), $this->rows_in( 'outbox' ) ) );
+		// A real finding is bound to the checkpoint and is never held back.
+		$this->assertSame( 'accepted', $this->deliver( $events[2] )['result'] );
+	}
+
 	public function test_gap_bytes_match_the_shared_api_vector(): void {
 		// Same digest as reactwoo-api buildFlowGap() for the shared fixture event.
 		$this->assertSame( 'edaa3c5ef6f213e3d745944889dd6d89ea05ed70d119c6efa3e925298a8ca739', hash( 'sha256', $this->gap_for( SecurityAuthorityFixture::event() ) ) );

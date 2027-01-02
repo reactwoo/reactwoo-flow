@@ -265,16 +265,19 @@ final class RWF_Security_Persistence {
 			}
 			$source = 'gap.v1:' . $gap['operation_id'] . ':' . $gap['original_event_sha256'];
 			$prior  = $this->execute( "SELECT decision,source_revision,payload_digest FROM {$h} WHERE finding_key=? AND observed_at_ms=? FOR UPDATE", array( $key, $gap['observed_at_ms'] ) )->fetch( PDO::FETCH_ASSOC );
+			// Every accepted event or gap adds one history row and one revision,
+			// in time order. A gap is a signed statement about one position in
+			// that chain, so an incomplete history neither takes a new gap nor
+			// answers for an old one (QA N19-1).
+			$place = $this->execute( "SELECT SUM(observed_at_ms>?) AS later, MAX(CASE WHEN observed_at_ms<? THEN observed_at_ms END) AS before_ms, COUNT(*) AS total, MAX(observed_at_ms) AS latest_ms FROM {$h} WHERE finding_key=?", array( $gap['observed_at_ms'], $gap['observed_at_ms'], $key ) )->fetch( PDO::FETCH_ASSOC );
+			if ( (string) $place['total'] !== (string) $row['revision'] || (string) $place['latest_ms'] !== (string) $row['observed_at_ms'] ) {
+				return $this->abort( 'conflict' );
+			}
 			if ( $prior ) {
-				// Answering "already settled" is a signed statement about THIS
-				// chain position, so check it (QA RG-1). Every accepted event
-				// or gap adds one history row and one revision, in time order:
-				// the row's revision is the current one less the rows after it,
-				// and its predecessor is the row before it. That holds only for
-				// a complete history, so anything missing answers nothing.
-				$place = $this->execute( "SELECT SUM(observed_at_ms>?) AS later, MAX(CASE WHEN observed_at_ms<? THEN observed_at_ms END) AS before_ms, COUNT(*) AS total, MAX(observed_at_ms) AS latest_ms FROM {$h} WHERE finding_key=?", array( $gap['observed_at_ms'], $gap['observed_at_ms'], $key ) )->fetch( PDO::FETCH_ASSOC );
-				if ( (string) $place['total'] !== (string) $row['revision'] || (string) $place['latest_ms'] !== (string) $row['observed_at_ms'] ||
-					(int) $row['revision'] - (int) $place['later'] !== $gap['finding_revision'] ||
+				// Already settled: confirm only the exact position (QA RG-1).
+				// Its revision is the current one less the rows after it, and
+				// its predecessor is the row before it.
+				if ( (int) $row['revision'] - (int) $place['later'] !== $gap['finding_revision'] ||
 					( null === $place['before_ms'] ? null : (int) $place['before_ms'] ) !== $gap['expected_observed_at_ms'] ) {
 					return $this->abort( 'conflict' );
 				}
