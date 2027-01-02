@@ -19,10 +19,11 @@ require_once __DIR__ . '/class-rwf-security-delivery-nonces.php';
 require_once __DIR__ . '/class-rwf-security-fenced-event.php';
 
 final class RWF_Security_Authority_Receiver {
-	/** Result codes mapped to HTTP status; only accepted/replay carry an ACK. */
+	/** Result codes mapped to HTTP status; only the 200 outcomes carry an ACK. */
 	const STATUS = array(
 		'accepted'            => 200,
 		'replay'              => 200,
+		'original_applied'    => 200, // Gap only: the original event had already committed.
 		'invalid'             => 400,
 		'authority_denied'    => 403,
 		'scope_unavailable'   => 403,
@@ -98,7 +99,7 @@ final class RWF_Security_Authority_Receiver {
 			return self::deny( 'authority_denied' );
 		}
 		$item   = null;
-		if ( null !== $resolve_item ) {
+		if ( null !== $resolve_item && ! $proof['gap'] ) { // A gap never touches or checks an item.
 			try {
 				$item = is_callable( $resolve_item ) ? call_user_func( $resolve_item, $proof['installation_id'], $proof['portal_site_id'], $parsed['event']['finding_id'] ) : null;
 			} catch ( Throwable $e ) {
@@ -107,7 +108,7 @@ final class RWF_Security_Authority_Receiver {
 		}
 		$result  = RWF_Security_Fenced_Event::accept_authenticated( $store, $wire, $scope, $item, $now_ms );
 		$outcome = is_array( $result ) ? ( $result['result'] ?? 'storage_unavailable' ) : 'storage_unavailable';
-		if ( ! in_array( $outcome, array( 'accepted', 'replay' ), true ) ) {
+		if ( ! in_array( $outcome, array( 'accepted', 'replay', 'original_applied' ), true ) ) {
 			return self::deny( is_string( $outcome ) ? $outcome : 'storage_unavailable' );
 		}
 		$ack = RWF_Security_Authority_Delivery_Auth::sign_ack( $proof, $outcome, is_array( $resolved ) ? ( $resolved['key'] ?? null ) : null );

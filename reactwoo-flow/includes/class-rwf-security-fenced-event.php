@@ -4,6 +4,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 require_once __DIR__ . '/class-rwf-security-api-event.php';
+require_once __DIR__ . '/class-rwf-security-gap-event.php';
 require_once __DIR__ . '/class-rwf-security-authority-fence.php';
 
 final class RWF_Security_Fenced_Event {
@@ -24,7 +25,7 @@ final class RWF_Security_Fenced_Event {
 			! RWF_Security_Authority_Fence::valid_stamp( $e['authority'], $scope ) ) {
 			return null;
 		}
-		$event = RWF_Security_API_Event::parse( $e['event'] );
+		$event = RWF_Security_Gap_Event::parse_inner( $e['event'] );
 		if ( null === $event || $event['installation_id'] !== $e['authority']['installation_id'] || $event['portal_site_id'] !== $e['authority']['portal_site_id'] ) {
 			return null;
 		}
@@ -49,6 +50,9 @@ final class RWF_Security_Fenced_Event {
 			return array( 'result' => 'invalid' );
 		}
 		$e = $parsed['event'];
+		if ( RWF_Security_Gap_Event::is_gap( $e ) ) {
+			return array( 'result' => $store->accept_gap_fenced( $e, $parsed['event_sha256'], $now, $parsed['authority'], $scope ) );
+		}
 		$result = $store->accept_fenced( $e['installation_id'], $e['portal_site_id'], $e['finding_id'],
 			$e['projection'], $e['source_revision'], $e['expected_observed_at_ms'], $linked_item, $now,
 			array( 'previous_revision' => $e['previous_revision'], 'payload_sha256' => $parsed['event_sha256'] ), // Replay identity: inner event bytes.

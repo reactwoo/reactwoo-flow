@@ -230,4 +230,123 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( '', $r['wire'] );
 		$this->assertSame( 0, $this->rows_in( 'history' ) );
 	}
+
+	// ---- Gap events (RW-AUTH-2027-01-02-02, option A) ----
+
+	const T1 = 1798617590000;
+
+	/** A finding event at any revision, canonical bytes. */
+	private function event_at( $revision, $observed, $expected, $decision = 'open' ) {
+		$e                            = json_decode( SecurityAuthorityFixture::event(), true );
+		$e['event_id']                = hash( 'sha256', implode( '|', array( 'security.flow-finding/v1', SecurityAuthorityFixture::ID, 42, $e['finding_id'], $revision ) ) );
+		$e['finding_revision']        = $revision;
+		$e['previous_revision']       = $revision - 1;
+		$e['expected_observed_at_ms'] = $expected;
+		$e['projection']['decision']  = $decision;
+		$e['projection']['checkpoint']['lastObservedAt'] = $observed;
+		return json_encode( $e, JSON_UNESCAPED_SLASHES );
+	}
+
+	private function gap_for( $original, $op = '1', array $change = array() ) {
+		$e   = json_decode( $original, true );
+		$gap = array_merge( array( 'schema' => 'security.flow-gap/v1', 'event_id' => '', 'installation_id' => $e['installation_id'], 'portal_site_id' => $e['portal_site_id'],
+			'finding_id' => $e['finding_id'], 'finding_revision' => $e['finding_revision'], 'previous_revision' => $e['previous_revision'], 'expected_observed_at_ms' => $e['expected_observed_at_ms'],
+			'observed_at_ms' => $e['projection']['checkpoint']['lastObservedAt'], 'original_event_sha256' => hash( 'sha256', $original ), 'operation_id' => str_repeat( $op, 32 ) ), $change );
+		$gap['event_id'] = $change['event_id'] ?? hash( 'sha256', implode( '|', array( $gap['schema'], $gap['installation_id'], $gap['portal_site_id'], $gap['finding_id'], $gap['finding_revision'], $gap['operation_id'] ) ) );
+		return json_encode( $gap, JSON_UNESCAPED_SLASHES );
+	}
+
+	private $attempt = 0;
+	private function deliver( $event, $stamp = null ) {
+		return $this->receive( SecurityAuthorityFixture::wire( $stamp, $event ), str_pad( dechex( ++$this->attempt ), 32, '0', STR_PAD_LEFT ) );
+	}
+
+	private function checkpoint() {
+		return $this->pdo->query( 'SELECT observed_at_ms,valid_until_ms,finding_state,review_required,item_id,revision FROM ' . $this->table( 'checkpoint' ) )->fetch( PDO::FETCH_ASSOC );
+	}
+
+	public function test_a_skipped_revision_is_refused_until_its_gap_arrives(): void {
+		$e1 = $this->event_at( 1, self::T1, null );
+		$e2 = $this->event_at( 2, self::T1 + 1000, self::T1, 'retain' );
+		$e3 = $this->event_at( 3, self::T1 + 2000, self::T1 + 1000, 'retain' );
+		$this->assertSame( 'accepted', $this->deliver( $e1 )['result'] );
+		$r = $this->deliver( $e3 );
+		$this->assertSame( array( 409, 'checkpoint_changed', '' ), array( $r['status'], $r['result'], $r['wire'] ), 'strict order holds' );
+		$actions = $this->rows_in( 'outbox' );
+		$wire    = SecurityAuthorityFixture::wire( null, $this->gap_for( $e2 ) );
+		$nonce   = str_repeat( 'd', 32 );
+		$r       = $this->receive( $wire, $nonce );
+		$this->assertSame( array( 200, 'accepted' ), array( $r['status'], $r['result'] ) );
+		$this->assertSame( $this->ack_mac( $wire, $nonce, $r['wire'] ), $r['headers']['X-RW-Flow-Ack-Signature'] );
+		$c = $this->checkpoint();
+		$this->assertSame( array( (string) ( self::T1 + 1000 ), null, 'unconfirmed', '1', null, '2' ), array_map( static function ( $v ) {
+			return null === $v ? null : (string) $v;
+		}, array_values( $c ) ), 'cursor advanced, no valid evidence, review required' );
+		$this->assertSame( $actions, $this->rows_in( 'outbox' ), 'a gap queues no action' );
+		$row = $this->pdo->query( 'SELECT decision,source_revision,valid_until_ms-observed_at_ms AS validity FROM ' . $this->table( 'history' ) . " WHERE decision='gap'" )->fetch( PDO::FETCH_ASSOC );
+		$this->assertSame( 'gap.v1:' . str_repeat( '1', 32 ) . ':' . hash( 'sha256', $e2 ), $row['source_revision'] );
+		$this->assertSame( '0', (string) $row['validity'] );
+		$this->assertSame( 'accepted', $this->deliver( $e3 )['result'], 'the chain continues' );
+		$this->assertSame( 'open', $this->checkpoint()['finding_state'], 'fresh evidence replaces the unconfirmed state' );
+	}
+
+	public function test_original_and_gap_are_mutually_exclusive_and_both_replay(): void {
+		$e1 = $this->event_at( 1, self::T1, null );
+		// Original first (its ACK was lost): the gap changes nothing and says so.
+		$this->assertSame( 'accepted', $this->deliver( $e1 )['result'] );
+		$before = $this->checkpoint();
+		foreach ( array( '1', '2' ) as $op ) {
+			$r = $this->deliver( $this->gap_for( $e1, $op ) );
+			$this->assertSame( array( 200, 'original_applied' ), array( $r['status'], $r['result'] ) );
+			$this->assertSame( 'original_applied', json_decode( $r['wire'], true )['outcome'] );
+		}
+		$this->assertSame( $before, $this->checkpoint() );
+		// Gap first: the late original never applies, even restamped.
+		$e2 = $this->event_at( 2, self::T1 + 1000, self::T1, 'retain' );
+		$this->assertSame( 'accepted', $this->deliver( $this->gap_for( $e2, '3' ) )['result'] );
+		$after = $this->checkpoint();
+		$r     = $this->deliver( $e2 );
+		$this->assertSame( array( 409, 'conflict', '' ), array( $r['status'], $r['result'], $r['wire'] ) );
+		$this->assertSame( 'replay', $this->deliver( $this->gap_for( $e2, '3' ) )['result'], 'lost gap ACK' );
+		$this->assertSame( 'replay', $this->deliver( $this->gap_for( $e2, '4' ) )['result'], 'reissued gap for the same original' );
+		$other = $this->gap_for( $e2, '5', array( 'original_event_sha256' => str_repeat( 'e', 64 ) ) );
+		$this->assertSame( 'conflict', $this->deliver( $other )['result'], 'a gap for a different original' );
+		$this->assertSame( $after, $this->checkpoint() );
+		$this->assertSame( 2, $this->rows_in( 'history' ) );
+	}
+
+	public function test_gap_needs_current_authority_the_exact_checkpoint_and_canonical_bytes(): void {
+		$e1 = $this->event_at( 1, self::T1, null );
+		$this->assertSame( 'accepted', $this->deliver( $e1 )['result'] );
+		$e2 = $this->event_at( 2, self::T1 + 1000, self::T1, 'retain' );
+		$this->assertSame( 'checkpoint_changed', $this->deliver( $this->gap_for( $e2, '1', array( 'expected_observed_at_ms' => self::T1 - 1 ) ) )['result'] );
+		$this->assertSame( 'checkpoint_changed', $this->deliver( $this->gap_for( $this->event_at( 3, self::T1 + 2000, self::T1 + 1000, 'retain' ) ) )['result'] );
+		$this->assertSame( 'checkpoint_changed', $this->deliver( $this->gap_for( $e2, '1', array( 'observed_at_ms' => self::NOW + 1 ) ) )['result'], 'future cursor' );
+		foreach ( array( array( 'event_id' => str_repeat( 'a', 64 ) ), array( 'operation_id' => str_repeat( '0', 32 ) ), array( 'note' => 'x' ), array( 'previous_revision' => 0 ), array( 'original_event_sha256' => 'x' ) ) as $change ) {
+			$this->assertSame( 'invalid', $this->deliver( $this->gap_for( $e2, '1', $change ) )['result'] );
+		}
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET writes_allowed=0' );
+		$r = $this->deliver( $this->gap_for( $e2 ) );
+		$this->assertSame( array( 403, 'authority_denied', '' ), array( $r['status'], $r['result'], $r['wire'] ), 'a retired or revoked site gets no gap' );
+		$this->pdo->exec( 'UPDATE ' . $this->table( 'authority_site' ) . ' SET writes_allowed=1' );
+		$this->assertSame( 'authority_denied', $this->deliver( $this->gap_for( $e2 ), array_merge( SecurityAuthorityFixture::stamp(), array( 'tenant_id' => 10 ) ) )['result'], 'another customer' );
+		$this->assertSame( 1, $this->rows_in( 'history' ) );
+		// A disposed first event: the chain can start with a gap.
+		$this->pdo->exec( 'DELETE FROM ' . $this->table( 'history' ) );
+		$this->pdo->exec( 'DELETE FROM ' . $this->table( 'checkpoint' ) );
+		$this->assertSame( 'accepted', $this->deliver( $this->gap_for( $e1 ) )['result'] );
+		$this->assertSame( 'accepted', $this->deliver( $e2 )['result'] );
+	}
+
+	public function test_gap_bytes_match_the_shared_api_vector(): void {
+		// Same digest as reactwoo-api buildFlowGap() for the shared fixture event.
+		$this->assertSame( 'edaa3c5ef6f213e3d745944889dd6d89ea05ed70d119c6efa3e925298a8ca739', hash( 'sha256', $this->gap_for( SecurityAuthorityFixture::event() ) ) );
+	}
+
+	public function test_only_a_gap_can_be_answered_with_original_applied(): void {
+		$proof = array( 'installation_id' => SecurityAuthorityFixture::ID, 'event_id' => str_repeat( 'a', 64 ), 'payload_sha256' => str_repeat( 'b', 64 ), 'timestamp' => '1798617600', 'nonce' => str_repeat( 'c', 32 ) );
+		$this->assertNull( RWF_Security_Authority_Delivery_Auth::sign_ack( $proof, 'original_applied', SecurityAuthorityFixture::key() ) );
+		$this->assertNull( RWF_Security_Authority_Delivery_Auth::sign_ack( $proof + array( 'gap' => false ), 'original_applied', SecurityAuthorityFixture::key() ) );
+		$this->assertNotNull( RWF_Security_Authority_Delivery_Auth::sign_ack( $proof + array( 'gap' => true ), 'original_applied', SecurityAuthorityFixture::key() ) );
+	}
 }

@@ -68,7 +68,7 @@ final class RWF_Security_Authority_Delivery_Auth {
 		if ( ! RWF_Security_Authority_Fence::valid_stamp( $a, $self_scope ) ) {
 			return null; // Typing and affirmation only; binding is checked by the caller and the fence.
 		}
-		$event = RWF_Security_API_Event::parse( $e['event'] );
+		$event = RWF_Security_Gap_Event::parse_inner( $e['event'] );
 		if ( null === $event || $event['installation_id'] !== $a['installation_id'] || $event['portal_site_id'] !== $a['portal_site_id'] ) {
 			return null;
 		}
@@ -148,6 +148,7 @@ final class RWF_Security_Authority_Delivery_Auth {
 			'payload_sha256'  => $digest,
 			'timestamp'       => $ts,
 			'nonce'           => $nonce,
+			'gap'             => RWF_Security_Gap_Event::is_gap( $parsed['event'] ),
 		);
 	}
 
@@ -155,11 +156,13 @@ final class RWF_Security_Authority_Delivery_Auth {
 	 * Sign the ACK for a committed accepted/replay outcome of THIS verified
 	 * attempt only. Never for a denial or any other result. Use the same key
 	 * that verified the attempt. Do not re-serialize the returned wire.
+	 * 'original_applied' exists only for a gap: the event it would replace
+	 * was already committed, and nothing was changed.
 	 *
 	 * @return array|null { status, wire, headers }
 	 */
 	public static function sign_ack( $proof, $outcome, $key ) {
-		if ( ! is_array( $proof ) || ! in_array( $outcome, array( 'accepted', 'replay' ), true ) ||
+		if ( ! is_array( $proof ) || ! in_array( $outcome, true === ( $proof['gap'] ?? false ) ? array( 'accepted', 'replay', 'original_applied' ) : array( 'accepted', 'replay' ), true ) ||
 			! is_string( $key ) || 32 !== strlen( $key ) || ! self::uuid( $proof['installation_id'] ?? null ) ||
 			! is_string( $proof['timestamp'] ?? null ) || ! preg_match( '/\A[1-9][0-9]{0,10}\z/', $proof['timestamp'] ) ||
 			! self::hex( $proof['nonce'] ?? null, 32 ) || ! self::hex( $proof['event_id'] ?? null, 64 ) ||

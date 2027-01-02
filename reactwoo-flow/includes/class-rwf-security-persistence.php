@@ -220,6 +220,85 @@ final class RWF_Security_Persistence {
 	}
 
 	/**
+	 * Dormant. Put a disposed event's place in the chain on record, under the
+	 * same current-authority fence as an event. The revision and observation
+	 * cursor advance so the next event is accepted; nothing else is claimed:
+	 * the finding becomes unconfirmed with no valid evidence, review is
+	 * required, and no action is queued. The linked item is not touched.
+	 *
+	 * History keeps the original's digest, so exactly one of the two can ever
+	 * commit at this position:
+	 * - original first: 'original_applied', nothing changes;
+	 * - gap first: a late original finds different bytes here and conflicts.
+	 * A reissued gap (new operation) for the same original is a replay.
+	 *
+	 * @param array  $gap    RWF_Security_Gap_Event::parse() result.
+	 * @param string $digest SHA-256 of the exact inner gap bytes.
+	 */
+	public function accept_gap_fenced( $gap, $digest, $now, $stamp, $scope ) {
+		if ( ! $this->usable ) {
+			return 'storage_unavailable';
+		}
+		if ( ! RWF_Security_Authority_Fence::valid_stamp( $stamp, $scope ) || ! is_array( $gap ) ||
+			$gap['installation_id'] !== $stamp['installation_id'] || $gap['portal_site_id'] !== $stamp['portal_site_id'] ) {
+			return 'authority_denied';
+		}
+		$key = RWF_Security_Finding::dedupe_key( $gap['installation_id'], $gap['portal_site_id'], $gap['finding_id'] );
+		if ( null === $key || ! is_int( $now ) || $now < 1 || ! is_string( $digest ) || ! preg_match( '/\A[a-f0-9]{64}\z/', $digest ) ) {
+			return 'invalid';
+		}
+		$c       = $this->table( 'checkpoint' );
+		$h       = $this->table( 'history' );
+		$started = false;
+		try {
+			if ( $this->db->inTransaction() || ! $this->db->beginTransaction() ) {
+				return 'storage_unavailable';
+			}
+			$started = true;
+			if ( ! RWF_Security_Authority_Fence::lock_and_match( $this->db, $this->prefix, $stamp, $scope ) ) {
+				return $this->abort( 'authority_denied' );
+			}
+			$this->execute( "INSERT INTO {$c} (finding_key,portal_id,site_id,finding_state,review_required,revision) VALUES (?,?,?,'unconfirmed',0,0) ON DUPLICATE KEY UPDATE finding_key=finding_key", array( $key, $gap['installation_id'], $gap['portal_site_id'] ) );
+			$row = $this->execute( "SELECT portal_id,site_id,observed_at_ms,revision FROM {$c} WHERE finding_key=? FOR UPDATE", array( $key ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! $row || $row['portal_id'] !== $gap['installation_id'] || (string) $row['site_id'] !== (string) $gap['portal_site_id'] ) {
+				return $this->abort( 'scope_mismatch' );
+			}
+			$source = 'gap.v1:' . $gap['operation_id'] . ':' . $gap['original_event_sha256'];
+			$prior  = $this->execute( "SELECT decision,source_revision,payload_digest FROM {$h} WHERE finding_key=? AND observed_at_ms=? FOR UPDATE", array( $key, $gap['observed_at_ms'] ) )->fetch( PDO::FETCH_ASSOC );
+			if ( $prior ) {
+				if ( 'gap' === $prior['decision'] ) {
+					return $this->abort( substr( $prior['source_revision'], -64 ) === $gap['original_event_sha256'] ? 'replay' : 'conflict' );
+				}
+				return $this->abort( hash_equals( (string) $prior['payload_digest'], $gap['original_event_sha256'] ) ? 'original_applied' : 'conflict' );
+			}
+			$last = null === $row['observed_at_ms'] ? null : (int) $row['observed_at_ms'];
+			if ( $gap['observed_at_ms'] > $now || (string) $row['revision'] !== (string) $gap['previous_revision'] || $last !== $gap['expected_observed_at_ms'] ) {
+				return $this->abort( 'checkpoint_changed' );
+			}
+			// A zero-length validity: this row is a cursor, never evidence.
+			$this->execute( "INSERT INTO {$h} (finding_key,observed_at_ms,valid_until_ms,decision,finding_state,review_required,source_revision,payload_digest) VALUES (?,?,?,'gap','unconfirmed',1,?,?)", array( $key, $gap['observed_at_ms'], $gap['observed_at_ms'], $source, $digest ) );
+			$updated = $this->execute( "UPDATE {$c} SET observed_at_ms=?,valid_until_ms=NULL,finding_state='unconfirmed',review_required=1,revision=? WHERE finding_key=? AND revision=?", array( $gap['observed_at_ms'], $gap['finding_revision'], $key, $row['revision'] ) );
+			if ( 1 !== $updated->rowCount() ) {
+				throw new RuntimeException( 'security gap update failed' );
+			}
+			if ( ! $this->db->commit() ) {
+				throw new RuntimeException( 'security storage commit failed' );
+			}
+			return 'accepted';
+		} catch ( Throwable $e ) {
+			$this->usable = false; // As accept_internal(): an ambiguous commit is resolved by a replay.
+			try {
+				if ( $started && $this->db->inTransaction() ) {
+					$this->db->rollBack();
+				}
+			} catch ( Throwable $ignored ) {
+				// Do not log connection details or SQL.
+			}
+			return 'storage_error';
+		}
+	}
+
+	/**
 	 * Claim the oldest unfinished action for one authenticated finding.
 	 * No WordPress work may occur until begin_delivery returns executing.
 	 * An expired pre-execution claim can be retried; an expired execution
