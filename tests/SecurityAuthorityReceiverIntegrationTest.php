@@ -338,6 +338,40 @@ final class SecurityAuthorityReceiverIntegrationTest extends TestCase {
 		$this->assertSame( 'accepted', $this->deliver( $e2 )['result'] );
 	}
 
+	public function test_settled_answers_are_bound_to_the_exact_chain_position(): void {
+		// QA RG-1: same original digest and cursor, wrong revision or predecessor.
+		$e1 = $this->event_at( 1, self::T1, null );
+		$e2 = $this->event_at( 2, self::T1 + 1000, self::T1, 'retain' );
+		$e3 = $this->event_at( 3, self::T1 + 2000, self::T1 + 1000, 'retain' );
+		$e4 = $this->event_at( 4, self::T1 + 3000, self::T1 + 2000, 'retain' );
+		$this->assertSame( 'accepted', $this->deliver( $e1 )['result'] );
+		$this->assertSame( 'accepted', $this->deliver( $e2 )['result'] );
+		$this->assertSame( 'accepted', $this->deliver( $this->gap_for( $e3 ) )['result'] );
+		// Both at the head of the chain and after later events.
+		foreach ( array( false, true ) as $later ) {
+			if ( $later ) {
+				$this->assertSame( 'accepted', $this->deliver( $e4 )['result'] );
+			}
+			$before = array( $this->checkpoint(), $this->rows_in( 'history' ), $this->rows_in( 'outbox' ) );
+			foreach ( array( array( $e2, 'original_applied' ), array( $e3, 'replay' ) ) as $case ) {
+				$e = json_decode( $case[0], true );
+				foreach ( array(
+					array( 'finding_revision' => 7, 'previous_revision' => 6 ),
+					array( 'finding_revision' => $e['finding_revision'] + 1, 'previous_revision' => $e['finding_revision'] ),
+					array( 'expected_observed_at_ms' => $e['expected_observed_at_ms'] - 1 ),
+					array( 'finding_revision' => 1, 'previous_revision' => 0, 'expected_observed_at_ms' => null ),
+				) as $change ) {
+					$r = $this->deliver( $this->gap_for( $case[0], '8', $change ) );
+					$this->assertSame( array( 409, 'conflict', '', array() ), array( $r['status'], $r['result'], $r['wire'], $r['headers'] ) );
+				}
+				$this->assertSame( $case[1], $this->deliver( $this->gap_for( $case[0], '9' ) )['result'], 'the exact position still gets its answer, for a reissue too' );
+			}
+			$this->assertSame( $before, array( $this->checkpoint(), $this->rows_in( 'history' ), $this->rows_in( 'outbox' ) ) );
+		}
+		// The first event of a chain has no predecessor.
+		$this->assertSame( 'original_applied', $this->deliver( $this->gap_for( $e1 ) )['result'] );
+	}
+
 	public function test_gap_bytes_match_the_shared_api_vector(): void {
 		// Same digest as reactwoo-api buildFlowGap() for the shared fixture event.
 		$this->assertSame( 'edaa3c5ef6f213e3d745944889dd6d89ea05ed70d119c6efa3e925298a8ca739', hash( 'sha256', $this->gap_for( SecurityAuthorityFixture::event() ) ) );
